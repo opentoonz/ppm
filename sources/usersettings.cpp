@@ -54,11 +54,32 @@ UserSettings::UserSettings()
       m_languageCode    = defaultSettings.value("LanguageCode").toString();
       languageSpecified = true;
     }
+    m_configuredMixed =
+        defaultSettings.value("MixedEnvironment", false).toBool();
     defaultSettings.endGroup();
+#ifdef Q_OS_WIN
+    const QString defaultsName = "/defaultusersettings_windows.ini";
+#else
+    const QString defaultsName = "/defaultusersettings_macos.ini";
+#endif
+    QSettings platformDefaults(m_stuffFolderPath + defaultsName,
+                               QSettings::IniFormat);
+    m_defaultMappings = PathMappings::read(platformDefaults);
   }
 
+  m_personalMappings = m_defaultMappings;
   if (QFileInfo(userSettingsPath()).exists()) {
     QSettings settings(userSettingsPath(), QSettings::IniFormat);
+    m_configuredMixed =
+        settings.value("UserSettings/MixedEnvironment", m_configuredMixed)
+            .toBool();
+    m_inheritMappings = settings
+                            .value("UserSettings/UsePlatformMappings",
+                                   !settings.contains("PathMappings/size"))
+                            .toBool();
+    if (settings.contains("PathMappings/size"))
+      m_personalMappings = PathMappings::read(settings);
+
     settings.beginGroup("UserSettings");
     m_tvpBinaryPath =
         settings.value("TvpBinaryPath", m_tvpBinaryPath).toString();
@@ -80,6 +101,11 @@ UserSettings::UserSettings()
     settings.endGroup();
   }
 
+  m_activeMixed = m_configuredMixed;
+  if (m_activeMixed)
+    m_activeMappings =
+        m_inheritMappings ? m_defaultMappings : m_personalMappings;
+
   // どちらにも言語の指定が無い場合は、OSの表示言語のうち、翻訳ファイルがあるものを使う
   // （見つからなければ英語）
   if (!languageSpecified) m_languageCode = systemLanguageCode();
@@ -93,6 +119,22 @@ UserSettings::UserSettings()
            "settings does not exist.\n"
            "The application will start in English.\n(Check %2 .)")
             .arg(m_languageCode, translationFilePath(m_languageCode)));
+}
+
+void UserSettings::setPathMappings(const PathMappings& mappings, bool inherit) {
+  QSettings settings(userSettingsPath(), QSettings::IniFormat);
+  settings.setValue("UserSettings/UsePlatformMappings", inherit);
+  m_inheritMappings = inherit;
+  if (!inherit) {
+    mappings.write(settings);
+    m_personalMappings = mappings;
+  }
+}
+
+void UserSettings::setMixedEnvironment(bool enabled) {
+  QSettings settings(userSettingsPath(), QSettings::IniFormat);
+  settings.setValue("UserSettings/MixedEnvironment", enabled);
+  m_configuredMixed = enabled;
 }
 
 void UserSettings::warnAboutMissingBinaries() {

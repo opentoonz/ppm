@@ -113,15 +113,17 @@ Start the application with `open build/PPM.app`. Keep the Qt installation availa
 
 PPM resolves a relative `StuffFolderPath` from `~/Library/Application Support/PPM`, independently of the app location and working directory. An absolute local path such as `/Volumes/anime/PPM/stuff` also works. Per-user settings are stored in `~/Library/Application Support/PPM/usersettings.ini`; see [The Stuff Folder](../administration/stuff-folder.md) and [Preferences](../using/preferences.md).
 
-The experimental macOS build supports external applications and the Zip Folder step. Mixed Windows/macOS production shares are still outside its supported scope. Use a separate test copy of the Stuff folder and production data when evaluating it. Opening the sample project can update its progress files.
+The experimental macOS build supports external applications and the Zip Folder step. For Windows and macOS clients sharing project data, configure the Stuff folder and path mappings as described in [Running PPM on a Shared Folder](../administration/shared-operation.md). Use a separate test copy of the Stuff folder and production data when evaluating it. Opening the sample project can update its progress files.
 
 ### Focused behavior tests
 
 Add `-DPPM_BUILD_TESTS=ON` to the configure command, build, and run:
 
 ```bash
-ctest --test-dir build -C Release -R '^ppm_(configuration|sceneinfotag|confirmation|macos_operations)_tests$' --output-on-failure
+ctest --test-dir build -C Release -R '^ppm_(configuration|sceneinfotag|confirmation|sharedprojectcompatibility|macos_operations)_tests$' --output-on-failure
 ```
+
+The shared-project suite (`ppm_sharedprojectcompatibility_tests`) checks settings precedence across restarts, path mapping and project saves, Japanese filename matching, and copy, rewind and undo operations. It creates a project in the system temporary directory by default. To exercise a mounted share, set the `PPM_TEST_VOLUME` environment variable to an existing writable directory on that share before running CTest. The suite creates its own temporary subdirectory there and removes it on completion.
 
 GitHub Actions builds PPM with Qt 6.12 on Windows x64 and macOS arm64. Both platforms test configuration lookup, Stuff paths, per-user settings, scene-tag destruction, and confirming or canceling forward and rewind actions. The macOS tests also open documents in a test application, check OpenToonz argument delivery, and exercise ZIP creation and undo.
 

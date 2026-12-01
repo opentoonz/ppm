@@ -1,4 +1,5 @@
 #include "registerscenedialog.h"
+#include "sharedfiles.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -254,15 +255,14 @@ QString RegisterSceneDialog::computeDestinationPath() const {
 
 void RegisterSceneDialog::updateRegisterButtonEnabled() {
   const QString sceneName = m_sceneNameEdit->text().trimmed();
-  const bool nameInvalid =
-      !sceneName.isEmpty() &&
-      !WorkflowManager::instance()->isValidSceneName(sceneName);
-  m_sceneNameWarningLabel->setText(
-      nameInvalid
-          ? WorkflowManager::instance()->invalidSceneNameMessage({sceneName})
-          : QString());
-  m_sceneNameWarningLabel->setVisible(nameInvalid);
-  bool ok = !m_sceneNameEdit->text().trimmed().isEmpty() &&
+  auto* wm                = WorkflowManager::instance();
+  QString warning         = wm->projectInfoMappingError();
+  if (warning.isEmpty() && !sceneName.isEmpty() &&
+      !wm->isValidSceneName(sceneName))
+    warning = wm->invalidSceneNameMessage({sceneName});
+  m_sceneNameWarningLabel->setText(warning);
+  m_sceneNameWarningLabel->setVisible(!warning.isEmpty());
+  bool ok = warning.isEmpty() && !sceneName.isEmpty() &&
             m_protocolCombo->currentIndex() >= 0 &&
             !computeDestinationPath().isEmpty();
   if (m_copyMethodRadio->isChecked())
@@ -309,7 +309,7 @@ void RegisterSceneDialog::onRegisterClicked() {
   }
   WorkflowProtocol protocol = wf.protocols.at(protocolIndex);
 
-  QString destPath = computeDestinationPath();
+  QString destPath = SharedFiles::actualPath(computeDestinationPath());
   if (destPath.isEmpty()) {
     QMessageBox::warning(
         this, tr("Warning"),
@@ -318,7 +318,7 @@ void RegisterSceneDialog::onRegisterClicked() {
   }
 
   bool copyMethod    = m_copyMethodRadio->isChecked();
-  QString sourcePath = m_sourceFileField->path();
+  QString sourcePath = SharedFiles::actualPath(m_sourceFileField->path());
   if (copyMethod) {
     if (sourcePath.isEmpty() || !QFileInfo::exists(sourcePath)) {
       QMessageBox::warning(this, tr("Warning"),
@@ -364,10 +364,10 @@ void RegisterSceneDialog::onRegisterClicked() {
                     "It will be overwritten.")
                      .arg(destPath);
     else
-      summary += tr("\n\nThe %1 %2 already exists. It will be kept as it is.")
-                     .arg(QFileInfo(destPath).isDir() ? tr("folder")
-                                                      : tr("file"),
-                          destPath);
+      summary +=
+          tr("\n\nThe %1 %2 already exists. It will be kept as it is.")
+              .arg(QFileInfo(destPath).isDir() ? tr("folder") : tr("file"),
+                   destPath);
   }
   QLabel* summaryLabel = new QLabel(summary, &confirmDialog);
   summaryLabel->setWordWrap(true);
@@ -436,6 +436,13 @@ void RegisterSceneDialog::onRegisterClicked() {
   confirmLay->addWidget(buttonBox);
 
   if (confirmDialog.exec() != QDialog::Accepted) return;
+
+  const QString mappingError =
+      WorkflowManager::instance()->projectInfoMappingError();
+  if (!mappingError.isEmpty()) {
+    QMessageBox::warning(this, tr("Warning"), mappingError);
+    return;
+  }
 
   bool doReplace     = replaceRadio && replaceRadio->isChecked();
   bool doAddAsBranch = addAsBranchRadio && addAsBranchRadio->isChecked();

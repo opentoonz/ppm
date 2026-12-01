@@ -11,6 +11,7 @@
 
 class QListWidget;
 class QButtonGroup;
+class QVBoxLayout;
 class QComboBox;
 class QLabel;
 class QTreeWidgetItem;
@@ -38,6 +39,7 @@ protected:
                    const QString& stockSceneNumbers = QString()) const;
   // 実際のパスを含みうる文字列（エラーメッセージ等）から、難読化されたパスを、マクロの文字列に戻して隠す
   QString hide(const QString& text) const;
+  static bool unresolvedSharedPath(const QString& path, QString& log);
 
 public:
   StepExecutor(bool isUndo) : m_isUndo(isUndo) {}
@@ -267,6 +269,7 @@ private:
 
   bool
       m_skipCueFile;  // trueのとき、Cueファイルの選択を無効化する（すでにStep_Copyで別名コピー済みなので）
+  bool m_ambiguousXdts = false;
   QString m_orgFileName;
 
   // テイク接尾辞の変換ペア。
@@ -300,7 +303,8 @@ private:
 public:
   StepExecutor_CopyFolderContents(FlowGroupId groupId, const ActionStep& step,
                                   QString orgPath, QString sequence,
-                                  QString sceneNumber, bool isUndo);
+                                  QString sceneNumber, bool isUndo,
+                                  bool localDestination = false);
   ~StepExecutor_CopyFolderContents() override;
   QWidget* createWidget() override;
   QWidget* createWidget_do();
@@ -418,7 +422,8 @@ class StepExecutor_CreateCueFile : public StepExecutor {
 
 public:
   StepExecutor_CreateCueFile(const ActionStep& step, QString sequence,
-                             QString sceneNumber, bool isUndo);
+                             QString sceneNumber, bool isUndo,
+                             bool localDestination = false);
 
   QWidget* createWidget() override;
   bool execute(QString& log, QVariant& checkSum) override;
@@ -707,6 +712,8 @@ protected:
   QList<ActionInfo> m_actionInfos;
   bool m_isUndo;
   bool m_isCanceled;
+  bool m_invalidConditionPath = false;
+  void finishLayout(QVBoxLayout* layout, QPushButton* ok, QPushButton* cancel);
 
   QList<QList<StepExecutor*>> m_stepExecutors;
 

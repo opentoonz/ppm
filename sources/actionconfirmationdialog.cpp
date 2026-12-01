@@ -1,3 +1,4 @@
+#include "sharedfiles.h"
 #include "actionconfirmationdialog.h"
 #include "platform.h"
 #include "workflow.h"
@@ -182,10 +183,18 @@ protected:
 QString StepExecutor::realPath(const QString& displayPath,
                                const QString& sceneNumber,
                                const QString& stockSceneNumbers) const {
-  return WorkflowManager::instance()->decodeObfuscatedPathMacros(
-      displayPath, m_pathSequence,
-      sceneNumber.isEmpty() ? m_pathSceneNumber : sceneNumber,
-      stockSceneNumbers);
+  return SharedFiles::actualPath(
+      WorkflowManager::instance()->decodeObfuscatedPathMacros(
+          displayPath, m_pathSequence,
+          sceneNumber.isEmpty() ? m_pathSceneNumber : sceneNumber,
+          stockSceneNumbers));
+}
+
+bool StepExecutor::unresolvedSharedPath(const QString& path, QString& log) {
+  if (!path.isEmpty() || !UserSettings::instance()->mixedEnvironment())
+    return false;
+  log += tr("Could not resolve the shared folder path on this machine.\n");
+  return true;
 }
 
 QString StepExecutor::hide(const QString& text) const {
@@ -244,12 +253,20 @@ bool StepExecutor::copyFolderRecursively(const QString& fromPath,
   const QString to   = QDir::cleanPath(QDir(toPath).absolutePath());
 
   // コピー先がコピー元自身、またはその内側にあると、コピーしたファイルまで再びコピー対象になってしまう
+  if (unresolvedSharedPath(toPath, log) || unresolvedSharedPath(fromPath, log))
+    return false;
+  bool inside = false;
+  if (UserSettings::instance()->mixedEnvironment()) {
+    inside = SharedFiles::insideSource(from, to);
+  } else {
 #ifdef Q_OS_WIN
-  const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+    const auto cs = Qt::CaseInsensitive;
 #else
-  const Qt::CaseSensitivity cs = Qt::CaseSensitive;
+    const auto cs = Qt::CaseSensitive;
 #endif
-  if (to.compare(from, cs) == 0 || to.startsWith(from + "/", cs)) {
+    inside = to.compare(from, cs) == 0 || to.startsWith(from + "/", cs);
+  }
+  if (inside) {
     log.append(
         tr("(The destination is the source folder itself or is inside it) "));
     return false;
@@ -269,6 +286,11 @@ bool StepExecutor::copyFolderRecursively(const QString& fromPath,
       QDirIterator::Subdirectories);
   while (it.hasNext()) {
     it.next();
+    if (SharedFiles::isMetadata(it.fileInfo())) continue;
+    if (SharedFiles::actualPath(it.filePath()).isEmpty()) {
+      log += tr("Multiple file names have the same Unicode spelling.\n");
+      return false;
+    }
     entries.append(it.fileInfo());
   }
 
@@ -303,7 +325,8 @@ bool StepExecutor::copyFolderRecursively(const QString& fromPath,
   for (const QFileInfo& fi : entries) {
     QString rel = QDir::cleanPath(fi.absoluteFilePath()).mid(from.length());
     if (!rel.startsWith('/')) rel.prepend('/');
-    const QString dest = QDir::cleanPath(to + rel);
+    const QString dest = SharedFiles::actualPath(QDir::cleanPath(to + rel));
+    if (unresolvedSharedPath(dest, log)) return false;
 
     if (fi.isDir()) {
       if (!QFileInfo::exists(dest)) {
@@ -399,7 +422,9 @@ bool StepExecutor::undoFolderCopyAll(const QVariant& checkSum, QString& log) {
     log.append(tr("  Remove copied files: "));
     int removedCount = 0;
     QStringList failedFiles;
-    for (const QString& file : result.copiedFiles) {
+    for (const QString& recorded : result.copiedFiles) {
+      const QString file = SharedFiles::actualPath(recorded);
+      if (unresolvedSharedPath(file, log)) return false;
       if (!QFileInfo::exists(file)) continue;  // 既に無いものは何もしない
       if (QFile::remove(file))
         removedCount++;
@@ -421,11 +446,13 @@ bool StepExecutor::undoFolderCopyAll(const QVariant& checkSum, QString& log) {
     std::sort(dirs.begin(), dirs.end(), [](const QString& a, const QString& b) {
       return a.length() > b.length();
     });
-    for (const QString& dir : dirs) {
+    for (const QString& recorded : dirs) {
+      const QString dir = SharedFiles::actualPath(recorded);
+      if (unresolvedSharedPath(dir, log)) return false;
       if (!QFileInfo::exists(dir)) continue;
-      if (QDir(dir).isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot |
-                            QDir::Hidden | QDir::System)) {
-        if (!QDir().rmdir(dir)) {
+      auto cleanup = SharedFiles::removeEmptyFolder(dir);
+      if (cleanup != SharedFiles::Cleanup::Kept) {
+        if (cleanup == SharedFiles::Cleanup::Failed) {
           ok = false;
           log.append(tr("  Failed to remove the folder %1\n").arg(hide(dir)));
         }
@@ -1009,6 +1036,8 @@ void MyFolderTree::createTreeChildren(QTreeWidgetItem* parentItem, int depth,
                                       QStringList whiteList,
                                       QStringList blackList) {
   QString folderPath = parentItem->data(0, Role_Path).toString();
+  if (UserSettings::instance()->mixedEnvironment() && folderPath.isEmpty())
+    return;
 
   // std::cout << "folderPath = " << folderPath.toStdString() << std::endl;
   QStringList files =
@@ -1020,6 +1049,7 @@ void MyFolderTree::createTreeChildren(QTreeWidgetItem* parentItem, int depth,
           .entryList(QDir::Dirs | QDir::Readable | QDir::NoDotAndDotDot,
                      QDir::Name);
   for (auto file : files) {
+    if (SharedFiles::isMetadata(QFileInfo(QDir(folderPath), file))) continue;
     QTreeWidgetItem* fileItem = new QTreeWidgetItem(parentItem, {file});
     fileItem->setData(0, Role_Path, folderPath + "/" + file);
     fileItem->setData(0, Role_IsDir, false);
@@ -1236,7 +1266,7 @@ QString StepExecutor_CopyFolderContents::buildMode(const Options& o) {
 //----------------
 StepExecutor_CopyFolderContents::StepExecutor_CopyFolderContents(
     FlowGroupId groupId, const ActionStep& step, QString orgPath,
-    QString sequence, QString sceneNumber, bool isUndo)
+    QString sequence, QString sceneNumber, bool isUndo, bool localDestination)
     : StepExecutor(isUndo)
     , m_skipCueFile(false)
     , m_fileListWidget(nullptr)
@@ -1293,8 +1323,10 @@ StepExecutor_CopyFolderContents::StepExecutor_CopyFolderContents(
   }
 
   for (int i = 2; i < step.params.size(); i++) {
-    QString copyTo = WorkflowManager::instance()->decodePath(
-        step.params[i].toString(), sequence, sceneNumber);
+    QString copyTo = localDestination ? step.params[i].toString()
+                                      : WorkflowManager::instance()->decodePath(
+                                            step.params[i].toString(), sequence,
+                                            sceneNumber);
     if (copyTo.contains("[CURRENT_DATE]"))
       copyTo.replace("[CURRENT_DATE]", QDate::currentDate().toString("yyMMdd"));
     m_copyToFolderList.append(copyTo);
@@ -1305,7 +1337,8 @@ StepExecutor_CopyFolderContents::StepExecutor_CopyFolderContents(
 
     QStringList xdtsFileNames;
     QStringList xdtsPaths = WorkflowManager::instance()->xdtsPaths(
-        groupId, sequence, sceneNumber, xdtsFileNames, true, {orgPath});
+        groupId, sequence, sceneNumber, xdtsFileNames, true, {orgPath},
+        &m_ambiguousXdts);
     int i = 0;
     for (auto xdtsPath : xdtsPaths) {
       QString xdtsFileName = xdtsFileNames[i];
@@ -1568,6 +1601,10 @@ QWidget* StepExecutor_CopyFolderContents::createWidget_undo() {
 
 bool StepExecutor_CopyFolderContents::execute(QString& log,
                                               QVariant& checkSum) {
+  if (m_ambiguousXdts) {
+    log += tr("Multiple file names have the same Unicode spelling.\n");
+    return false;
+  }
   if (m_isUndo)
     return execute_undo(log, checkSum);
   else
@@ -1589,6 +1626,7 @@ bool StepExecutor_CopyFolderContents::buildPlan(const QString& orgFolderPath,
   // ①
   // 選択された項目を、ファイル単位に展開する（空フォルダも作れるよう、フォルダ項目も含める）
   for (const QString& file : m_filesToBeCopied) {
+    if (SharedFiles::isMetadata(QFileInfo(srcDir, file))) continue;
     PlanItem item;
     item.fromRel = item.toRel = file;
     plan.append(item);
@@ -1606,6 +1644,7 @@ bool StepExecutor_CopyFolderContents::buildPlan(const QString& orgFolderPath,
                     QDirIterator::Subdirectories);
     while (it.hasNext()) {
       it.next();
+      if (SharedFiles::isMetadata(it.fileInfo())) continue;
       PlanItem item;
       item.fromRel = item.toRel =
           srcDir.relativeFilePath(it.fileInfo().absoluteFilePath());
@@ -1754,6 +1793,7 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
   // コピー元の難読化マクロは、操作に使うここで、実際のパスにデコードする
   // （画面・ログには、マクロのままのm_orgFolderPathを使う）
   QString orgFolderPath = realPath(m_orgFolderPath);
+  if (unresolvedSharedPath(orgFolderPath, log)) return false;
 
   m_filesToBeCopied.clear();
   m_dirsToBeCopied.clear();
@@ -1794,19 +1834,21 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
     Destination d;
     d.display = copyTo;
     d.path    = realPath(copyTo);
+    if (unresolvedSharedPath(d.path, log)) return false;
     destinations.append(d);
   }
   // [SKIP_CUE_FILE]のときは、キューファイルをコピーしない
   auto isSkipped = [this](const PlanItem& item, const Destination&) {
     return m_skipCueFile && !item.isDir && item.originDir.isEmpty() &&
-           item.fromRel == m_orgFileName;
+           SharedFiles::comparisonName(item.fromRel) ==
+               SharedFiles::comparisonName(m_orgFileName);
   };
 
   // コピー先のパスが重複するファイルの確認（サブフォルダの展開などで同名になる場合）
   {
     QHash<QString, int> destCounts;
     for (const PlanItem& item : plan)
-      if (!item.isDir) destCounts[item.toRel]++;
+      if (!item.isDir) destCounts[SharedFiles::comparisonName(item.toRel)]++;
     int duplicatedCount = 0;
     for (auto count : destCounts)
       if (count > 1) duplicatedCount += count - 1;
@@ -1837,14 +1879,21 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
       int destIndex;
       const PlanItem* item;
       QString display;
+      QString source, destination;
     };
     QList<Conflict> conflicts;
     for (int di = 0; di < destinations.size(); di++) {
       const Destination& d = destinations[di];
       for (const PlanItem& item : plan) {
-        if (item.isDir || isSkipped(item, d)) continue;
-        if (QFileInfo::exists(d.path + "/" + item.toRel))
-          conflicts.append({di, &item, d.display + "/" + item.toRel});
+        if (isSkipped(item, d) || item.toRel.isEmpty()) continue;
+        const QString dest = SharedFiles::actualPath(d.path + "/" + item.toRel);
+        const QString src =
+            SharedFiles::actualPath(fromDir.absoluteFilePath(item.fromRel));
+        if (unresolvedSharedPath(dest, log) || unresolvedSharedPath(src, log))
+          return false;
+        if (!item.isDir && QFileInfo::exists(dest))
+          conflicts.append(
+              {di, &item, d.display + "/" + item.toRel, src, dest});
       }
     }
 
@@ -1887,11 +1936,8 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
         break;
       case Options::Conflict_OverwriteIfNewer:
         // コピー元の方が新しい場合だけ上書きする
-        skip = !(QFileInfo(fromDir.absoluteFilePath(c.item->fromRel))
-                     .lastModified() >
-                 QFileInfo(QDir::cleanPath(destinations[c.destIndex].path +
-                                           "/" + c.item->toRel))
-                     .lastModified());
+        skip = QFileInfo(c.source).lastModified() <=
+               QFileInfo(c.destination).lastModified();
         break;
       default:
         break;
@@ -1900,6 +1946,11 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
         conflictSkipKeys.insert(QString::number(c.destIndex) + "|" +
                                 c.item->toRel);
         conflictSkippedFromRel.insert(c.item->fromRel);
+      } else if (UserSettings::instance()->mixedEnvironment() &&
+                 SharedFiles::sameEntry(c.source, c.destination)) {
+        log += tr("The source and destination are the same file: %1\n")
+                   .arg(c.item->fromRel);
+        return false;
       }
     }
   }
@@ -1942,7 +1993,9 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
       if (item.isDir) {
         if (item.toRel.isEmpty())
           continue;  // コピー先を持たない（展開時の元フォルダの後片付け用）
-        if (!ensureDir(QDir::cleanPath(d.path + "/" + item.toRel))) {
+        const QString targetDir =
+            SharedFiles::actualPath(QDir::cleanPath(d.path + "/" + item.toRel));
+        if (targetDir.isEmpty() || !ensureDir(targetDir)) {
           log.append(tr("  Failed: %1\n").arg(item.toRel));
           return false;
         }
@@ -1957,7 +2010,9 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
       }
 
       QString fromPath = fromDir.absoluteFilePath(item.fromRel);
-      QString toPath   = QDir::cleanPath(d.path + "/" + item.toRel);
+      QString toPath =
+          SharedFiles::actualPath(QDir::cleanPath(d.path + "/" + item.toRel));
+      if (unresolvedSharedPath(toPath, log)) return false;
       if (!ensureDir(QFileInfo(toPath).absolutePath())) {
         log.append(tr("  Failed: %1\n").arg(item.toRel));
         return false;
@@ -2024,12 +2079,11 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
     for (const PlanItem& item : dirItems) {
       QString dirPath = fromDir.absoluteFilePath(item.fromRel);
       if (!QFileInfo::exists(dirPath)) continue;
-      if (!QDir(dirPath)
-               .entryList(QDir::AllEntries | QDir::NoDotAndDotDot)
-               .isEmpty())
-        continue;
+      auto cleanup = SharedFiles::removeEmptyFolder(
+          dirPath, SharedFiles::EmptyFolderPolicy::IgnoreHiddenAndSystem);
+      if (cleanup == SharedFiles::Cleanup::Kept) continue;
       log.append(tr("   Removing a folder %1...").arg(item.fromRel));
-      if (QDir(dirPath).removeRecursively()) {
+      if (cleanup == SharedFiles::Cleanup::Removed) {
         log.append(tr("Done.\n"));
         removedSourceDirs.append(item.fromRel);
       } else {
@@ -2066,13 +2120,17 @@ bool StepExecutor_CopyFolderContents::execute_undo(QString& log,
   // コピー先。難読化マクロは、操作に使うここで、実際のパスにデコードする
   // （ログには、マクロのままのm_copyToFolderListを使う）
   QStringList destPaths;
-  for (const QString& copyTo : m_copyToFolderList)
-    destPaths.append(realPath(copyTo));
+  for (const QString& copyTo : m_copyToFolderList) {
+    const QString path = realPath(copyTo);
+    if (unresolvedSharedPath(path, log)) return false;
+    destPaths.append(path);
+  }
 
   // ファイルの復帰
   if (m_options.move) {
     QString orgFolderPath = realPath(m_orgFolderPath);
     log.append(tr("Start reverting files to %1.\n").arg(m_orgFolderPath));
+    if (unresolvedSharedPath(orgFolderPath, log)) return false;
     QDir toDir(orgFolderPath);
 
     // 移動時に削除した元のフォルダを作り直す
@@ -2094,7 +2152,9 @@ bool StepExecutor_CopyFolderContents::execute_undo(QString& log,
       }
       log.append(tr("   Copying the file  %1...").arg(fromTo[0]));
       QString revertTo = toDir.absoluteFilePath(fromTo[0]);
-      bool ok          = !copiedPath.isEmpty() &&
+      copiedPath       = SharedFiles::actualPath(copiedPath);
+      revertTo         = SharedFiles::actualPath(revertTo);
+      bool ok          = !revertTo.isEmpty() && !copiedPath.isEmpty() &&
                 QDir().mkpath(QFileInfo(revertTo).absolutePath()) &&
                 !QFileInfo::exists(revertTo) &&
                 QFile::copy(copiedPath, revertTo);
@@ -2116,7 +2176,9 @@ bool StepExecutor_CopyFolderContents::execute_undo(QString& log,
         tr("Start removing files from %1.\n").arg(m_copyToFolderList.value(i)));
 
     for (const QString& fileName : destLists[0].toStringList()) {
-      QString removePath = QDir::cleanPath(copyTo + "/" + fileName);
+      QString removePath =
+          SharedFiles::actualPath(QDir::cleanPath(copyTo + "/" + fileName));
+      if (unresolvedSharedPath(removePath, log)) return false;
       if (!QFileInfo::exists(removePath)) continue;  // 既に無いものは何もしない
       log.append(tr("  Remove the file %1...").arg(fileName));
       if (QFile::remove(removePath))
@@ -2136,17 +2198,18 @@ bool StepExecutor_CopyFolderContents::execute_undo(QString& log,
                        QDir::cleanPath(copyTo + "/" + b).length();
               });
     for (const QString& dirName : dirs) {
-      QString removeDirPath = QDir::cleanPath(copyTo + "/" + dirName);
+      QString removeDirPath =
+          SharedFiles::actualPath(QDir::cleanPath(copyTo + "/" + dirName));
+      if (unresolvedSharedPath(removeDirPath, log)) return false;
       if (!QFileInfo::exists(removeDirPath)) continue;
-      if (!QDir(removeDirPath)
-               .isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden |
-                        QDir::System)) {
+      auto cleanup = SharedFiles::removeEmptyFolder(removeDirPath);
+      if (cleanup == SharedFiles::Cleanup::Kept) {
         log.append(
             tr("  Kept the folder %1 because it is not empty.\n").arg(dirName));
         continue;
       }
       log.append(tr("  Remove the directory %1...").arg(dirName));
-      if (QDir().rmdir(removeDirPath))
+      if (cleanup == SharedFiles::Cleanup::Removed)
         log.append(tr("Done.\n"));
       else {
         log.append(tr("Failed.\n"));
@@ -2299,6 +2362,7 @@ bool StepExecutor_RenameFile::execute_rename(QString& log, QVariant& checkSum) {
   // コピー元・コピー先の難読化マクロは、操作に使うここで、実際のパスにデコードする
   // （表示・ログには、マクロのままのm_renameFrom/m_renameToListを使う）
   const QString renameFromReal = realPath(m_renameFrom);
+  if (unresolvedSharedPath(renameFromReal, log)) return false;
 
   // Copyモードでコピー元がフォルダの場合は、内容ごとコピーする
   // （Renameモードのフォルダ移動は対象外）
@@ -2401,6 +2465,9 @@ bool StepExecutor_RenameFile::execute_undo(QString& log) {
                    .arg(revertTo));
 
     const QString revertToReal = realPath(revertTo);
+    if (unresolvedSharedPath(revertToReal, log) ||
+        unresolvedSharedPath(realPath(revertFromPath), log))
+      return false;
     if (QFile::exists(revertToReal)) {
       log.append(tr("  Removing original file: \n"));
       QMessageBox::StandardButton ret = QMessageBox::question(
@@ -2588,7 +2655,10 @@ QWidget* StepExecutor_CheckExistence::createWidget() {
         // 画面には、デコード前（マクロのまま）のパスを表示する
         QString checkPath = realPath(display_checkPath);
 
-        if (m_checkMode == Existence) {
+        if (!display_checkPath.isEmpty() &&
+            unresolvedSharedPath(checkPath, txt)) {
+          ok = false;
+        } else if (m_checkMode == Existence) {
           if (QFileInfo(checkPath).exists())
             txt += tr("[OK]");
           else {
@@ -2819,9 +2889,10 @@ bool StepExecutor_AskDelete::execute(QString& log, QVariant& checkSum) {
     log.append(tr("[DELETE FOLDER]\nDeleting the folder %1...")
                    .arg(m_fileToBeDeleted));
     // 当面安全のため、空のフォルダでなければ消せないようにする
-    if (QDir(fileToBeDeletedReal).exists() &&
-        QDir(fileToBeDeletedReal).isEmpty())
-      ok = QDir(fileToBeDeletedReal).removeRecursively();
+    ok = SharedFiles::removeEmptyFolder(
+             fileToBeDeletedReal,
+             SharedFiles::EmptyFolderPolicy::IgnoreHiddenAndSystem) ==
+         SharedFiles::Cleanup::Removed;
   } else {
     log.append(
         tr("[DELETE FILE]\nDeleting the file %1...").arg(m_fileToBeDeleted));
@@ -2859,11 +2930,14 @@ QVariantList StepExecutor_AskDelete::fromJson(const QJsonObject& paramsObj) {
 StepExecutor_CreateCueFile::StepExecutor_CreateCueFile(const ActionStep& step,
                                                        QString sequence,
                                                        QString sceneNumber,
-                                                       bool isUndo)
+                                                       bool isUndo,
+                                                       bool localDestination)
     : StepExecutor(isUndo), m_fileContent(""), m_fileExists(false) {
   setPathContext(sequence, sceneNumber);
-  m_fileToBeCreated = WorkflowManager::instance()->decodePath(
-      step.params[0].toString(), sequence, sceneNumber);
+  m_fileToBeCreated =
+      localDestination ? step.params[0].toString()
+                       : WorkflowManager::instance()->decodePath(
+                             step.params[0].toString(), sequence, sceneNumber);
   if (step.params.count() >= 2) m_fileContent = step.params[1].toString();
   if (!m_isUndo) m_fileExists = QFileInfo(realPath(m_fileToBeCreated)).isFile();
 }
@@ -2911,6 +2985,7 @@ QWidget* StepExecutor_CreateCueFile::createWidget() {
 bool StepExecutor_CreateCueFile::execute(QString& log, QVariant& checkSum) {
   // ファイル操作には、難読化マクロをデコードした実際のパスを使う（画面・ログには、マクロのままのパスを使う）
   const QString fileToBeCreatedReal = realPath(m_fileToBeCreated);
+  if (unresolvedSharedPath(fileToBeCreatedReal, log)) return false;
 
   if (m_isUndo) {
     // 上書きしていた場合は、消さずに、上書き前の中身に戻す
@@ -3638,12 +3713,18 @@ bool StepExecutor_CreateEmptyFolder::execute(QString& log, QVariant& checkSum) {
 
     // もしフォルダが存在しない、または空でなければ何もしない
     QDir dir(folderPathReal);
-    if (!dir.exists() || !dir.isEmpty()) {
+    const auto cleanup =
+        dir.exists()
+            ? SharedFiles::removeEmptyFolder(
+                  folderPathReal,
+                  SharedFiles::EmptyFolderPolicy::IgnoreHiddenAndSystem)
+            : SharedFiles::Cleanup::Kept;
+    if (cleanup == SharedFiles::Cleanup::Kept) {
       log.append(tr("Skipped as the folder does not exist or is not empty.\n"));
       return true;
     }
     log.append(tr("Removing %1... ").arg(m_folderPath));
-    bool ok = QDir("").rmdir(folderPathReal);
+    bool ok = cleanup == SharedFiles::Cleanup::Removed;
     if (ok)
       log.append(tr("Done.\n"));
     else
@@ -3653,6 +3734,7 @@ bool StepExecutor_CreateEmptyFolder::execute(QString& log, QVariant& checkSum) {
     log.append(tr("[CREATE EMPTY FOLDER]\n"));
     // 操作には、難読化マクロをデコードした実際のパスを使う（ログには、マクロのままのパスを使う）
     const QString folderPathReal = realPath(m_folderPath);
+    if (unresolvedSharedPath(folderPathReal, log)) return false;
     QDir dir(folderPathReal);
     if (dir.exists()) {
       log.append(tr("Skipped as the folder already exists.\n"));
@@ -3924,8 +4006,10 @@ bool StepExecutor_ZipFolder::execute(QString& log, QVariant& checkSum) {
 
     // 操作に使うここで、難読化マクロをデコードして、実際のパスにする（画面・ログには、マクロのままのパスを使う）
     QString fromPath = realPath(m_orgFolderPath);
+    if (unresolvedSharedPath(fromPath, log)) return false;
 
     QString toPath = realPath(m_zipFilePath);
+    if (unresolvedSharedPath(toPath, log)) return false;
 
     bool ok = true;
     // フォルダ作成
@@ -4029,8 +4113,8 @@ StepExecutor_NotifyGoogleChat::StepExecutor_NotifyGoogleChat(
   // [USER_NAME]、[CURRENT_DATE]に加え、このステップ専用の[PROJECT_NAME]、[CURRENT_DATETIME]、
   // [WORKFLOW_NAME]、[ACTION_NAME]を使える
   auto decodeMacros = [&](const QString& text) {
-    QString decoded =
-        WorkflowManager::instance()->decodePath(text, sequence, sceneNumber);
+    QString decoded = WorkflowManager::instance()->decodePath(
+        text, sequence, sceneNumber, {}, false);
     QDateTime now = QDateTime::currentDateTime();
     decoded.replace("[CURRENT_DATE]", now.toString("yyyy/MM/dd"));
     decoded.replace("[CURRENT_DATETIME]",
@@ -4419,13 +4503,7 @@ ActionConfirmationDialog::ActionConfirmationDialog(ActionInfo actionInfo,
     }
     mainLay->addLayout(buttonsLay);
   }
-  setLayout(mainLay);
-
-  connect(okButton, SIGNAL(clicked()), this, SLOT(onOkClicked()));
-  connect(cancelButton, &QPushButton::clicked, [&]() {
-    m_isCanceled = true;
-    accept();
-  });
+  finishLayout(mainLay, okButton, cancelButton);
 }
 
 ActionConfirmationDialog::ActionConfirmationDialog(
@@ -4559,13 +4637,7 @@ ActionConfirmationDialog::ActionConfirmationDialog(
     }
     mainLay->addLayout(buttonsLay);
   }
-  setLayout(mainLay);
-
-  connect(okButton, SIGNAL(clicked()), this, SLOT(onOkClicked()));
-  connect(cancelButton, &QPushButton::clicked, [&]() {
-    m_isCanceled = true;
-    accept();
-  });
+  finishLayout(mainLay, okButton, cancelButton);
 }
 //--------------------------------------------------
 
@@ -4672,7 +4744,13 @@ StepExecutor* ConfirmationDialog::createExecutor(
     conditionPath = WorkflowManager::instance()->decodeObfuscatedPathMacros(
         conditionPath, sequence, sceneNumber);
 
-    bool val = QFileInfo(conditionPath).exists();
+    const QString actual = SharedFiles::actualPath(conditionPath);
+    if (UserSettings::instance()->mixedEnvironment() &&
+        !step.params[0].toString().isEmpty() && actual.isEmpty()) {
+      m_invalidConditionPath = true;
+      return nullptr;
+    }
+    bool val = QFileInfo(actual).exists();
 
     int paramId = (val) ? 1 : 2;
 
@@ -4713,7 +4791,30 @@ StepExecutor* ConfirmationDialog::createExecutor(
   return executor;
 }
 
+void ConfirmationDialog::finishLayout(QVBoxLayout* mainLay,
+                                      QPushButton* okButton,
+                                      QPushButton* cancelButton) {
+  setLayout(mainLay);
+
+  if (m_invalidConditionPath) {
+    okButton->setEnabled(false);
+    mainLay->addWidget(new QLabel(
+        tr("The condition path is ambiguous or unavailable."), this));
+  }
+  connect(okButton, &QPushButton::clicked, this,
+          &ConfirmationDialog::onOkClicked);
+  connect(cancelButton, &QPushButton::clicked, this, [this]() {
+    m_isCanceled = true;
+    accept();
+  });
+}
+
 void ConfirmationDialog::onOkClicked() {
+  const QString error = WorkflowManager::instance()->projectInfoMappingError();
+  if (!error.isEmpty()) {
+    QMessageBox::warning(this, tr("Warning"), error);
+    return;
+  }
   m_isCanceled = false;
   // bool ok = true;
 
@@ -4949,8 +5050,18 @@ RewindConfirmationDialog::RewindConfirmationDialog(
   QList<StepExecutor*> stepExecutorList;
 
   for (auto step : steps) {
-    StepExecutor* executor = createExecutor(wf.groupId, step, orgPaths,
-                                            sequence, sceneNumber, isUndo);
+    StepExecutor* executor;
+    if (UserSettings::instance()->mixedEnvironment() &&
+        step.type == Step_CopyFolderContents)
+      executor = new StepExecutor_CopyFolderContents(
+          wf.groupId, step, orgPaths[0], sequence, sceneNumber, isUndo, true);
+    else if (UserSettings::instance()->mixedEnvironment() &&
+             step.type == Step_CreateCueFile)
+      executor = new StepExecutor_CreateCueFile(step, sequence, sceneNumber,
+                                                isUndo, true);
+    else
+      executor = createExecutor(wf.groupId, step, orgPaths, sequence,
+                                sceneNumber, isUndo);
     if (!executor) continue;
     if (isUndo) {  // 逆順に実行する
       executor->setCheckSum(checkSums.takeFirst());
@@ -5016,11 +5127,5 @@ RewindConfirmationDialog::RewindConfirmationDialog(
     }
     mainLay->addLayout(buttonsLay);
   }
-  setLayout(mainLay);
-
-  connect(okButton, SIGNAL(clicked()), this, SLOT(onOkClicked()));
-  connect(cancelButton, &QPushButton::clicked, [&]() {
-    m_isCanceled = true;
-    accept();
-  });
+  finishLayout(mainLay, okButton, cancelButton);
 }

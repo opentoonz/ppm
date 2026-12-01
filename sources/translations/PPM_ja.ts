@@ -343,6 +343,10 @@ Do not change this in the middle of production: the existing logs and scene info
 <context>
     <name>ConfirmationDialog</name>
     <message>
+        <source>The condition path is ambiguous or unavailable.</source>
+        <translation>条件パスを特定できません。パスの設定とファイル名を確認してください。</translation>
+    </message>
+    <message>
         <location filename="../actionconfirmationdialog.cpp" line="4241"/>
         <location filename="../actionconfirmationdialog.cpp" line="4247"/>
         <source>Confirm Undo</source>
@@ -1058,6 +1062,22 @@ Check the path of the application in Preferences.</source>
         <location filename="../mywindow.cpp" line="1575"/>
         <source>[UNDO FAILED] </source>
         <translation>[取り消し失敗] </translation>
+    </message>
+    <message>
+        <source>Refresh</source>
+        <translation>更新</translation>
+    </message>
+    <message>
+        <source>A shared path could not be resolved. Check folder mappings and conflicting Unicode file names. The progress list was not updated.</source>
+        <translation>共有パスを解決できませんでした。フォルダのパス対応表と、Unicode 正規化で同じ名前になるファイルがないかを確認してください。進捗リストの更新を中止しました。</translation>
+    </message>
+    <message>
+        <source>Multiple file names have the same Unicode spelling. Conflicting scenes were skipped.</source>
+        <translation>Unicode 正規化で同じ名前になるファイルが複数あります。該当するカットの表示をスキップしました。</translation>
+    </message>
+    <message>
+        <source>Multiple file names have the same Unicode spelling.</source>
+        <translation>Unicode 正規化で同じ名前になるファイルが複数あります。</translation>
     </message>
 </context>
 <context>
@@ -2393,6 +2413,26 @@ Do you want to save the project?</source>
         <source>Adds the workflow to the next workflows of this action. Use it inside a conditional branch step to add the workflow only when the condition is met.</source>
         <translation>このアクションの次工程に、指定した工程を追加します。条件分岐ステップの中で使うと、条件を満たしたときだけ工程を追加できます。</translation>
     </message>
+    <message>
+        <source>Stored path: %1</source>
+        <translation>保存パス：%1</translation>
+    </message>
+    <message>
+        <source>No mapping for this absolute path on this machine: %1</source>
+        <translation>この端末では次の絶対パスに対応する設定がありません：%1</translation>
+    </message>
+    <message>
+        <source>Shared folder mappings</source>
+        <translation>共有フォルダのパス対応表</translation>
+    </message>
+    <message>
+        <source>Choose the path to store in the project.</source>
+        <translation>プロジェクトに保存するパスを選んでください。</translation>
+    </message>
+    <message>
+        <source>No mapping matches %1. This path may not work on other machines. Save it as entered?</source>
+        <translation>%1 に対応する設定がありません。他の端末で使用できない可能性があります。入力したパスを保存しますか？</translation>
+    </message>
 </context>
 <context>
     <name>RegisterDialog</name>
@@ -3254,6 +3294,18 @@ Do you want to overwrite it?</source>
         <translation>  フォルダ %1 は空でないため残しました。
 </translation>
     </message>
+    <message>
+        <source>Multiple file names have the same Unicode spelling.
+</source>
+        <translation>Unicode 正規化で同じ名前になるファイルが複数あります。
+</translation>
+    </message>
+    <message>
+        <source>Could not resolve the shared folder path on this machine.
+</source>
+        <translation>この端末で共有フォルダのパスを解決できませんでした。
+</translation>
+    </message>
 </context>
 <context>
     <name>StepExecutor_AddProgress</name>
@@ -3579,6 +3631,12 @@ The undo operation cannot restore them.</source>
 </context>
 <context>
     <name>StepExecutor_CopyFolderContents</name>
+    <message>
+        <source>The source and destination are the same file: %1
+</source>
+        <translation>コピー元とコピー先が同じファイルです：%1
+</translation>
+    </message>
     <message>
         <location filename="../actionconfirmationdialog.cpp" line="1373"/>
         <source>Source: %1</source>
@@ -3952,6 +4010,12 @@ N.B. Overwritten files will not be restored on undo.</source>
 %1</source>
         <translation>[エラー] リネームルールを使えません。このステップは失敗します。
 %1</translation>
+    </message>
+    <message>
+        <source>Multiple file names have the same Unicode spelling.
+</source>
+        <translation>Unicode 正規化で同じ名前になるファイルが複数あります。
+</translation>
     </message>
 </context>
 <context>
@@ -5263,6 +5327,54 @@ The change is applied the next time the application is started.</source>
         <source>The change will be applied the next time the application is started.</source>
         <translation>変更は次回アプリケーションの起動時に反映されます。</translation>
     </message>
+    <message>
+        <source>Shared folder mappings...</source>
+        <translation>共有フォルダのパス対応表...</translation>
+    </message>
+    <message>
+        <source>Shared folder mappings</source>
+        <translation>共有フォルダのパス対応表</translation>
+    </message>
+    <message>
+        <source>Use platform defaults from the Stuff folder</source>
+        <translation>Stuff フォルダの OS 別の既定値を使う</translation>
+    </message>
+    <message>
+        <source>Stored project prefix</source>
+        <translation>保存パスの先頭部分</translation>
+    </message>
+    <message>
+        <source>Local folder prefix</source>
+        <translation>この端末のパスの先頭部分</translation>
+    </message>
+    <message>
+        <source>Add</source>
+        <translation>追加</translation>
+    </message>
+    <message>
+        <source>Remove</source>
+        <translation>削除</translation>
+    </message>
+    <message>
+        <source>Changes apply the next time PPM starts.</source>
+        <translation>変更は次回の PPM 起動時に反映されます。</translation>
+    </message>
+    <message>
+        <source>Enter two absolute paths and use each stored prefix only once.</source>
+        <translation>両方の欄に絶対パスを入力してください。保存パスの先頭部分は重複して登録できません。</translation>
+    </message>
+    <message>
+        <source>Turn this on when Windows and macOS use the same shared folders.
+PPM then matches file names written with composed or decomposed characters, such as Japanese kana, and converts paths using the shared folder mappings.
+Changes take effect after restarting PPM.</source>
+        <translation>Windows と macOS で同じ共有フォルダを使うときにオンにします。
+オンにすると、OS によって異なるファイル名の文字の表し方（濁点などの合成・分解）の違いを吸収し、「共有フォルダのパス対応表」でパスを変換します。
+変更は PPM の再起動後に反映されます。</translation>
+    </message>
+    <message>
+        <source>Work in a mixed Windows / macOS environment</source>
+        <translation>Windows と macOS の混在環境で作業する</translation>
+    </message>
 </context>
 <context>
     <name>WfGroupsPage</name>
@@ -5389,6 +5501,10 @@ Do you want to delete the workflow group?</source>
 </context>
 <context>
     <name>WorkflowManager</name>
+    <message>
+        <source>The project info folder could not be resolved. Check your shared folder mappings.</source>
+        <translation>プロジェクト情報フォルダーのパスを解決できません。共有フォルダーのマッピングを確認してください。</translation>
+    </message>
     <message>
         <source>Rewind:WIP</source>
         <translation type="vanished">工程内リテイク：作業中</translation>

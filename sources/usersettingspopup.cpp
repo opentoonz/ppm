@@ -3,6 +3,11 @@
 #include "workflow.h"
 
 #include <QLineEdit>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QCheckBox>
+#include <QGroupBox>
+#include <QDialogButtonBox>
 #include <QComboBox>
 #include <QLocale>
 #include <QMessageBox>
@@ -145,6 +150,28 @@ UserSettingsPopup::UserSettingsPopup(QWidget* parent, Qt::WindowFlags f)
       uiLay->addWidget(userNameLabel, 7, 0, Qt::AlignRight | Qt::AlignVCenter);
       uiLay->addWidget(m_userName, 7, 1);
     }
+    auto* mixed =
+        new QGroupBox(tr("Work in a mixed Windows / macOS environment"), this);
+    auto* mappingsButton =
+        new QPushButton(tr("Shared folder mappings..."), mixed);
+    auto* mixedLayout = new QVBoxLayout(mixed);
+    mixedLayout->addWidget(mappingsButton);
+    mixed->setCheckable(true);
+    mixed->setToolTip(
+        tr("Turn this on when Windows and macOS use the same shared folders.\n"
+           "PPM then matches file names written with composed or decomposed "
+           "characters, "
+           "such as Japanese kana, and converts paths using the shared folder "
+           "mappings.\n"
+           "Changes take effect after restarting PPM."));
+    auto* settings = UserSettings::instance();
+    mixed->setChecked(settings->configuredMixedEnvironment());
+    connect(mixed, &QGroupBox::toggled, this, [settings](bool enabled) {
+      settings->setMixedEnvironment(enabled);
+    });
+    uiLay->addWidget(mixed, 8, 0, 1, 3);
+    connect(mappingsButton, &QPushButton::clicked, this,
+            &UserSettingsPopup::editMappings);
     mainLay->addLayout(uiLay);
 
     QHBoxLayout* btnLay = new QHBoxLayout();
@@ -175,6 +202,87 @@ UserSettingsPopup::UserSettingsPopup(QWidget* parent, Qt::WindowFlags f)
   connect(m_languageCombo, SIGNAL(activated(int)), this,
           SLOT(onLanguageActivated()));
   connect(okButton, SIGNAL(clicked()), this, SLOT(accept()));
+}
+
+void UserSettingsPopup::editMappings() {
+  auto* settings = UserSettings::instance();
+  QDialog dialog(this);
+  dialog.setWindowTitle(tr("Shared folder mappings"));
+  auto* layout = new QVBoxLayout(&dialog);
+  auto* inherit =
+      new QCheckBox(tr("Use platform defaults from the Stuff folder"));
+  inherit->setChecked(settings->inheritsMappings());
+  layout->addWidget(inherit);
+  auto* table = new QTableWidget(0, 2);
+  table->setHorizontalHeaderLabels(
+      {tr("Stored project prefix"), tr("Local folder prefix")});
+  table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+#if defined(Q_OS_MACOS) && QT_VERSION <= QT_VERSION_CHECK(6, 12, 0)
+  // QTBUG-149612: Cocoa can retain a deleted accessible selected cell.
+  // Editing and Remove use the current cell independently of selection.
+  table->setSelectionMode(QAbstractItemView::NoSelection);
+#else
+  table->setSelectionBehavior(QAbstractItemView::SelectRows);
+#endif
+  layout->addWidget(table);
+  auto* buttons =
+      new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  auto* editButtons = new QHBoxLayout();
+  auto* add         = new QPushButton(tr("Add"));
+  auto* remove      = new QPushButton(tr("Remove"));
+  editButtons->addWidget(add);
+  editButtons->addWidget(remove);
+  editButtons->addStretch();
+  layout->addLayout(editButtons);
+  auto showMappings = [=](bool defaults) {
+    const auto& rows =
+        (defaults ? settings->defaultMappings() : settings->personalMappings())
+            .rows;
+    table->setRowCount(rows.size());
+    for (int row = 0; row < rows.size(); ++row) {
+      table->setItem(row, 0, new QTableWidgetItem(rows[row].stored));
+      table->setItem(row, 1, new QTableWidgetItem(rows[row].local));
+    }
+    table->setEnabled(!defaults);
+    add->setEnabled(!defaults);
+    remove->setEnabled(!defaults);
+  };
+  connect(inherit, &QCheckBox::toggled, &dialog, showMappings);
+  showMappings(inherit->isChecked());
+  connect(add, &QPushButton::clicked, &dialog, [table]() {
+    int row = table->rowCount();
+    table->insertRow(row);
+    for (int col = 0; col < 2; ++col)
+      table->setItem(row, col, new QTableWidgetItem());
+    table->setCurrentCell(row, 0);
+    table->editItem(table->item(row, 0));
+  });
+  connect(remove, &QPushButton::clicked, &dialog, [table]() {
+    if (table->currentRow() >= 0) table->removeRow(table->currentRow());
+  });
+  layout->addWidget(new QLabel(tr("Changes apply the next time PPM starts.")));
+  layout->addWidget(buttons);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+    PathMappings mappings;
+    if (!inherit->isChecked()) {
+      for (int i = 0; i < table->rowCount(); ++i) {
+        PathMapping pair{table->item(i, 0)->text(), table->item(i, 1)->text()};
+        if (!mappings.accepts(pair)) {
+          table->setCurrentCell(i, 0);
+          QMessageBox::warning(&dialog, tr("Shared folder mappings"),
+                               tr("Enter two absolute paths and use each "
+                                  "stored prefix only once."));
+          return;
+        }
+        mappings.rows.append(pair);
+      }
+    }
+    settings->setPathMappings(mappings, inherit->isChecked());
+    dialog.accept();
+  });
+  dialog.resize(570, 300);
+  dialog.exec();
 }
 
 QString UserSettingsPopup::chooseApplication(const QString& title,
