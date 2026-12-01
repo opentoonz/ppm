@@ -2182,7 +2182,8 @@ MyWindow::MyWindow() : m_projectSettingsDialog(nullptr) {
   // 背景色はProject SettingsのFlowChartScene（flowchartscene.cpp）と合わせる
   m_flowchartView->scene()->setBackgroundBrush(QColor(241, 238, 232));
   m_mainRolePalette = new MainRolePaletteWidget(m_flowchartView);
-  m_mainRolePalette->setOnSelectionChanged([this]() { refreshList(); });
+  m_mainRolePalette->setOnSelectionChanged(
+      [this]() { onWorkflowSelectionChanged(); });
   m_flowchartView->attachRolePalette(m_mainRolePalette);
 
   m_leftContentStack = new QStackedWidget(this);
@@ -2243,6 +2244,10 @@ MyWindow::MyWindow() : m_projectSettingsDialog(nullptr) {
           this, SLOT(onCheckAtOnceButtonClicked(QAbstractButton*)));
   connect(m_lockButtonGroup, SIGNAL(idToggled(int, bool)), this,
           SLOT(onLockButtonToggled(int, bool)));
+  connect(m_lockButtonGroup, &QButtonGroup::idClicked, this,
+          &MyWindow::saveCurrentCheckedState);
+  connect(m_expandButtonGroup, &QButtonGroup::idClicked, this,
+          &MyWindow::saveCurrentCheckedState);
   connect(m_reloadButtonGroup, SIGNAL(idClicked(int)), this,
           SLOT(onReloadButtonClicked(int)));
 
@@ -2542,8 +2547,8 @@ void MyWindow::refreshList() {
 // }
 
 void MyWindow::saveCurrentCheckedState() {
-  QString prjName = WorkflowManager::instance()->currentProjectName();
-
+  const QString projectName = WorkflowManager::instance()->currentProjectName();
+  if (projectName.isEmpty()) return;
   QList<int> checkedFlowTypes;
   for (auto button : m_buttonGroup->buttons()) {
     if (button->isChecked()) {
@@ -2552,10 +2557,13 @@ void MyWindow::saveCurrentCheckedState() {
   }
 
   QList<int> expandedFlowGroupIds;
-  for (auto fgId : WorkflowManager::instance()->flowGroupIds()) {
-    if (!m_expandButtonGroup->button((int)fgId)) continue;
-    if (m_expandButtonGroup->button((int)fgId)->isChecked())
-      expandedFlowGroupIds.append((int)fgId);
+  if (m_flowchartModeActive) {
+    expandedFlowGroupIds = m_listExpansionInFlowchart;
+  } else {
+    for (auto* button : m_expandButtonGroup->buttons()) {
+      if (button->isChecked())
+        expandedFlowGroupIds.append(m_expandButtonGroup->id(button));
+    }
   }
 
   QList<int> unlockedFlowTypes;
@@ -2566,7 +2574,7 @@ void MyWindow::saveCurrentCheckedState() {
   }
 
   UserSettings::instance()->saveListIndices(
-      prjName, checkedFlowTypes, expandedFlowGroupIds, unlockedFlowTypes);
+      projectName, checkedFlowTypes, expandedFlowGroupIds, unlockedFlowTypes);
 }
 
 void MyWindow::closeEvent(QCloseEvent* event) {
@@ -2831,11 +2839,11 @@ const int FlowchartNodeMinWidth = 180;
 // フローチャートUIのノード／グループ／リンクを構築する
 void MyWindow::rebuildFlowchartPanel() {
   QList<int> checkedFlowTypes;
-  QList<int> expandedFlowGroupIds;  // フローチャートモードでは使わない
+  m_listExpansionInFlowchart.clear();
   QList<int> unlockedFlowTypes;
   UserSettings::instance()->loadListIndices(
       WorkflowManager::instance()->currentProjectName(), checkedFlowTypes,
-      expandedFlowGroupIds, unlockedFlowTypes);
+      m_listExpansionInFlowchart, unlockedFlowTypes);
 
   QGraphicsScene* scene = m_flowchartView->scene();
   scene->clear();
@@ -3035,7 +3043,7 @@ void MyWindow::rebuildFlowchartPanel() {
                       qobject_cast<QCheckBox*>(m_buttonGroup->button(wfType)))
                 memberCb->setChecked(checked);
             }
-            refreshList();
+            onWorkflowSelectionChanged();
           });
       groupLay->addWidget(groupCb, 1);
 
@@ -3224,7 +3232,7 @@ void MyWindow::onWorkflowButtonClicked(QAbstractButton* button) {
   // refreshList()内で一括して更新する（役職パレットからの一括操作等、このハンドラを経由しない
   // 変更経路もあるため）
 
-  refreshList();
+  onWorkflowSelectionChanged();
 }
 
 void MyWindow::onCheckAtOnceButtonClicked(QAbstractButton* checkAtOnceButton) {
@@ -3241,6 +3249,11 @@ void MyWindow::onCheckAtOnceButtonClicked(QAbstractButton* checkAtOnceButton) {
 
     button->setChecked(on);
   }
+  onWorkflowSelectionChanged();
+}
+
+void MyWindow::onWorkflowSelectionChanged() {
+  saveCurrentCheckedState();
   refreshList();
 }
 

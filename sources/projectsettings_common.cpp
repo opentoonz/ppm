@@ -1,10 +1,12 @@
 #include "projectsettings_common.h"
+#include "usersettings.h"
 
 #include <QMessageBox>
 #include <QObject>
 #include <QSet>
 #include <QPair>
 #include <QHash>
+#include <algorithm>
 
 ProjectSettings tmpSettings;
 
@@ -13,6 +15,16 @@ std::function<void()> g_onDirtyChanged;
 void markDirty() {
   tmpSettings.dirtyFlag = true;
   if (g_onDirtyChanged) g_onDirtyChanged();
+}
+
+void ProjectSettings::removeWorkflowAt(int index) {
+  retainedWorkflowIds.remove(workflows.at(index).workflowType);
+  workflows.removeAt(index);
+}
+
+FlowGroupInfo ProjectSettings::takeFlowGroup(FlowGroupId id) {
+  retainedGroupIds.remove(id);
+  return flowGroupInfos.take(id);
 }
 
 void refreshTmpSettingsFromProject() {
@@ -35,15 +47,21 @@ void refreshTmpSettingsFromProject() {
   tmpSettings.hasEpisodes  = WorkflowManager::instance()->hasEpisodes();
   tmpSettings.episodeNames = WorkflowManager::instance()->episodeNames();
   tmpSettings.workflows.clear();
+  tmpSettings.retainedWorkflowIds.clear();
   for (int wfId = 0; wfId < WorkflowManager::instance()->workflowCount();
-       wfId++)
-    tmpSettings.workflows.append(
-        WorkflowManager::instance()->getWorkflow(wfId));
+       wfId++) {
+    const Workflow wf = WorkflowManager::instance()->getWorkflow(wfId);
+    tmpSettings.workflows.append(wf);
+    tmpSettings.retainedWorkflowIds.insert(wf.workflowType);
+  }
   // パスのマクロ
   tmpSettings.pathMacros.clear();
   tmpSettings.pathMacros = WorkflowManager::instance()->pathMacros();
 
   tmpSettings.flowGroupInfos = WorkflowManager::instance()->flowGroupInfos();
+  tmpSettings.retainedGroupIds =
+      QSet<FlowGroupId>(tmpSettings.flowGroupInfos.keyBegin(),
+                        tmpSettings.flowGroupInfos.keyEnd());
   // カット情報（前回ダイアログを開いた際に複製したタグを解放してから作り直す）
   for (auto infoTag : tmpSettings.sceneInfoTags) delete infoTag;
   tmpSettings.sceneInfoTags.clear();
@@ -60,6 +78,15 @@ void refreshTmpSettingsFromProject() {
 }
 
 namespace {
+qsizetype removeMissingIds(QList<int>& ids,
+                           const QSet<unsigned int>& retained) {
+  const auto size = ids.size();
+  ids.erase(std::remove_if(ids.begin(), ids.end(),
+                           [&](int id) { return !retained.contains(id); }),
+            ids.end());
+  return size - ids.size();
+}
+
 bool variantUsesSequenceMacro(const QVariant& v) {
   switch (v.typeId()) {
   case QMetaType::QString:
@@ -226,6 +253,21 @@ bool saveTmpSettingsToProject(QWidget* parent, const QString& projectName) {
                     "accessible and not read-only.")
             .arg(errorString));
     return false;
+  }
+
+  // Save can be used several times before closing the dialog. Each copy
+  // retains the active project's panel state under its own project ID.
+  const QString current = WorkflowManager::instance()->currentProjectName();
+  if (!current.isEmpty()) {
+    QList<int> checked, expanded, unlocked;
+    auto* settings = UserSettings::instance();
+    settings->loadListIndices(current, checked, expanded, unlocked);
+    const auto removed =
+        removeMissingIds(checked, tmpSettings.retainedWorkflowIds) +
+        removeMissingIds(unlocked, tmpSettings.retainedWorkflowIds) +
+        removeMissingIds(expanded, tmpSettings.retainedGroupIds);
+    if (newProjectName != current || removed > 0)
+      settings->saveListIndices(newProjectName, checked, expanded, unlocked);
   }
 
   tmpSettings.dirtyFlag = false;

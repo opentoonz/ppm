@@ -6,6 +6,7 @@
 #include <QString>
 #include <QStringList>
 #include <QList>
+#include <QSet>
 #include <QMap>
 #include <functional>
 
@@ -41,6 +42,12 @@ struct ProjectSettings {
   FlowChartLayout flowChartLayout;
   // 役職（フローチャートUIの役職パレット）
   QList<Role> roles;
+
+  // Only workflows and groups that survive this edit can inherit panel state.
+  QSet<WorkflowType> retainedWorkflowIds;
+  QSet<FlowGroupId> retainedGroupIds;
+  void removeWorkflowAt(int index);
+  FlowGroupInfo takeFlowGroup(FlowGroupId id);
 
   bool dirtyFlag = false;
 };

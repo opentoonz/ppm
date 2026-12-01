@@ -120,7 +120,7 @@ The experimental macOS build supports external applications and the Zip Folder s
 Add `-DPPM_BUILD_TESTS=ON` to the configure command, build, and run:
 
 ```bash
-ctest --test-dir build -C Release -R '^ppm_(configuration|sceneinfotag|confirmation|sharedprojectcompatibility|macos_operations)_tests$' --output-on-failure
+ctest --test-dir build -C Release -R '^ppm_(configuration|sceneinfotag|confirmation|sharedprojectcompatibility|workflowpanel|macos_operations)_tests$' --output-on-failure
 ```
 
 The shared-project suite (`ppm_sharedprojectcompatibility_tests`) checks settings precedence across restarts, path mapping and project saves, Japanese filename matching, and copy, rewind and undo operations. It creates a project in the system temporary directory by default. To exercise a mounted share, set the `PPM_TEST_VOLUME` environment variable to an existing writable directory on that share before running CTest. The suite creates its own temporary subdirectory there and removes it on completion.
