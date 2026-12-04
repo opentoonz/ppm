@@ -181,6 +181,7 @@ protected:
 
 class MyWindow : public QWidget {
   Q_OBJECT
+  friend class WorkflowPanelTest;
   MyTable* m_table;
   QButtonGroup *m_buttonGroup, *m_expandButtonGroup, *m_checkAtOnceButtonGroup,
       *m_lockButtonGroup, *m_reloadButtonGroup;
@@ -200,6 +201,8 @@ class MyWindow : public QWidget {
   QMap<WorkflowType, int> m_wfType_cbId_map;
 
   // --- 左パネル：一覧／フローチャート切り替え ---
+  // The flowchart has no expanders. Keep the list expansion for this project.
+  QList<int> m_listExpansionInFlowchart;
   bool m_flowchartModeActive = false;
   QPushButton* m_viewModeToggleButton;
   // Project:コンボ／Episode行／各種ボタン。中身はモードに依らず共通で、m_topControlsContainerの
@@ -270,8 +273,9 @@ class MyWindow : public QWidget {
   // （保存先プロジェクトへの切り替え＋一覧再構築＋詳細進捗の更新）
   void applySavedProjectSettings(const QString& newPrjName);
 
-  // 現在のチェック／ロック解除状態をUserSettingsへ保存する（closeEvent、モード切替の両方で使う）
+  // ユーザー操作、表示切り替え、終了時に工程の選択・展開・ロック状態を保存する
   void saveCurrentCheckedState();
+  void onWorkflowSelectionChanged();
   // m_topControlsContainerの現在の横幅に応じて、内部レイアウトを4行／2行／1行に組み直す
   // （幅による行数の判定結果がm_topControlsRowCountと変わらない場合は何もしない）
   void rebuildTopControlsLayout();

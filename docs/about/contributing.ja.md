@@ -120,7 +120,7 @@ macOS の試験的なビルドでは、外部アプリの起動と「フォル�
 構成時のコマンドに `-DPPM_BUILD_TESTS=ON` を追加してビルドし、次を実行します。
 
 ```bash
-ctest --test-dir build -C Release -R '^ppm_(configuration|sceneinfotag|confirmation|sharedprojectcompatibility|macos_operations)_tests$' --output-on-failure
+ctest --test-dir build -C Release -R '^ppm_(configuration|sceneinfotag|confirmation|sharedprojectcompatibility|workflowpanel|macos_operations)_tests$' --output-on-failure
 ```
 
 共有プロジェクトのテスト（`ppm_sharedprojectcompatibility_tests`）は、設定の優先順位と再起動後の反映、パスの変換と保存、濁点を含むファイル名の照合、コピー・工程内リテイク・取り消しを検証します。通常はシステムの一時フォルダにテスト用プロジェクトを作ります。共有ボリュームで試すには、CTest を実行する前に環境変数 `PPM_TEST_VOLUME` に、そのボリューム上の書き込み可能な既存フォルダを指定してください。テストはその中に専用の一時フォルダを作り、終了時に削除します。
