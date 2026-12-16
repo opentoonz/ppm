@@ -1154,7 +1154,7 @@ void WfGroupsPage::onRemoveButtonClicked() {
           QMessageBox::Cancel) != QMessageBox::Yes)
     return;
 
-  for (auto id : ids) tmpSettings.flowGroupInfos.remove(id);
+  for (auto id : ids) tmpSettings.takeFlowGroup(id);
   // フローチャートの、削除した工程グループの枠の配置情報も取り除く
   auto& groupNodes = tmpSettings.flowChartLayout.groupNodes;
   for (int i = groupNodes.size() - 1; i >= 0; i--)
@@ -1183,7 +1183,7 @@ void WfGroupsPage::onItemChanged(QTableWidgetItem* item) {
     }
     if (newId == (unsigned int)fgId) return;
 
-    FlowGroupInfo info = tmpSettings.flowGroupInfos.take(fgId);
+    FlowGroupInfo info = tmpSettings.takeFlowGroup(fgId);
     tmpSettings.flowGroupInfos.insert((FlowGroupId)newId, info);
     remapFlowGroupReferencesInTmpSettings(fgId, (FlowGroupId)newId);
     markDirty();
@@ -4119,7 +4119,7 @@ void WorkflowPage::onRemoveWorkflowClicked() {
     RemovedWorkflowReferenceInfo info = removeWorkflowReferences(deletedId);
     totalNextFlowsRemoved += info.nextFlowsCount;
     totalReleaseProgressReset += info.releaseProgressCount;
-    tmpSettings.workflows.removeAt(index);
+    tmpSettings.removeWorkflowAt(index);
   }
 
   if (totalNextFlowsRemoved > 0 || totalReleaseProgressReset > 0) {

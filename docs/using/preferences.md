@@ -80,6 +80,8 @@ In addition to the items in the Preferences dialog, the following states are rec
 - The position and size of the window, and the position of the border between the left and right parts
 - Which columns of the scene list are shown, and the thumbnail size
 
+PPM remembers workflow selections, locks and expanded list groups as you change them. Saving Project Settings or switching back to the project restores these choices. Saving under a new project ID copies them to the new project. Newly added workflows start unchecked and locked, including when a deleted workflow’s number is reused.
+
 ---
 
 [← Back to contents](../index.md)

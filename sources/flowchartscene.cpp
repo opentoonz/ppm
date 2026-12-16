@@ -1322,7 +1322,7 @@ void FlowChartScene::deleteSelectedItems() {
     totalReleaseProgressReset += result.releaseProgressCount;
     for (int i = tmpSettings.workflows.size() - 1; i >= 0; i--)
       if (tmpSettings.workflows.at(i).workflowType == type)
-        tmpSettings.workflows.removeAt(i);
+        tmpSettings.removeWorkflowAt(i);
     for (int i = tmpSettings.flowChartLayout.workflowNodes.size() - 1; i >= 0;
          i--)
       if (tmpSettings.flowChartLayout.workflowNodes.at(i).workflowType == type)
