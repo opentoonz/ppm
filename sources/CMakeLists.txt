@@ -31,6 +31,7 @@ set(HEADERS
     workflowtypes.h
     renamescript.h
     sceneinfotag.h
+    itemviewstyle.h
     projectsettings_common.h
 )
 
@@ -50,6 +51,7 @@ renamescript.cpp
 retakedialog.cpp
 usersettings.cpp
 sceneinfotag.cpp
+itemviewstyle.cpp
 projectsettingsdialog.cpp
 projectsettings_common.cpp
 projectsettingsdialog_flowchart.cpp
@@ -205,6 +207,18 @@ if(PPM_BUILD_TESTS)
     set_target_properties(ppm_sceneinfotag_tests PROPERTIES AUTOMOC ON)
     target_link_libraries(ppm_sceneinfotag_tests PRIVATE Qt6::Test Qt6::Gui)
     add_test(NAME ppm_sceneinfotag_tests COMMAND ppm_sceneinfotag_tests)
+    add_executable(ppm_itemviewstyle_tests tests/itemviewstyle_test.cpp itemviewstyle.cpp)
+    set_target_properties(ppm_itemviewstyle_tests PROPERTIES AUTOMOC ON)
+    target_compile_options(ppm_itemviewstyle_tests PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+    target_link_libraries(ppm_itemviewstyle_tests PRIVATE Qt6::Test Qt6::Widgets)
+    add_test(NAME ppm_itemviewstyle_tests COMMAND ppm_itemviewstyle_tests)
+    # The windows11 style lays out item text differently on the offscreen
+    # platform, so on Windows this test needs the real windows platform.
+    if(WIN32)
+        set_tests_properties(ppm_itemviewstyle_tests PROPERTIES TIMEOUT 30)
+    else()
+        set_tests_properties(ppm_itemviewstyle_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+    endif()
     add_executable(ppm_confirmation_tests tests/confirmationdialog_test.cpp
         actionconfirmationdialog.cpp workflow.cpp usersettings.cpp configurationpaths.cpp platform.cpp pathmapping.cpp sharedfiles.cpp
         sceneinfotag.cpp renamescript.cpp googlegateway.cpp googlechatgateway.cpp
