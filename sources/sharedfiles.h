@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QMutex>
 #include <QScopedValueRollback>
+#include <optional>
 
 namespace SharedFiles {
 // A refresh shares one directory index across its parallel scan workers.
@@ -25,6 +26,10 @@ QString comparisonName(const QString& name);
 // directory entry has the requested canonical Unicode spelling.
 QString actualPath(const QString& path);
 bool sameEntry(const QString& a, const QString& b);
+// Use the volume and file number to compare a whole batch without comparing
+// every destination with every source on the file server.
+using FileId = QPair<quint64, quint64>;
+std::optional<FileId> fileId(const QString& path);
 bool insideSource(const QString& source, const QString& destination);
 bool isMetadata(const QFileInfo& entry);
 enum class Cleanup { Removed, Kept, Failed };

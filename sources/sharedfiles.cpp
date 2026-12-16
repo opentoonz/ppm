@@ -4,6 +4,11 @@
 #include <QDir>
 #include <filesystem>
 #include <algorithm>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace SharedFiles {
 namespace {
@@ -63,6 +68,28 @@ QString actualPath(const QString& path) {
     parts[i] = actual;
   }
   return parts.join('/');
+}
+
+std::optional<FileId> fileId(const QString& path) {
+#ifdef Q_OS_WIN
+  const auto native = QDir::toNativeSeparators(path).toStdWString();
+  HANDLE file       = CreateFileW(
+      native.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return std::nullopt;
+  BY_HANDLE_FILE_INFORMATION info;
+  const bool ok = GetFileInformationByHandle(file, &info);
+  CloseHandle(file);
+  if (!ok) return std::nullopt;
+  return FileId{info.dwVolumeSerialNumber,
+                (quint64(info.nFileIndexHigh) << 32) | info.nFileIndexLow};
+#else
+  struct stat info;
+  if (::stat(QFile::encodeName(path).constData(), &info) != 0 ||
+      !S_ISREG(info.st_mode))
+    return std::nullopt;
+  return FileId{quint64(info.st_dev), quint64(info.st_ino)};
+#endif
 }
 
 bool sameEntry(const QString& a, const QString& b) {
