@@ -4,6 +4,7 @@
 #include "googlegateway.h"
 #include "usersettings.h"
 #include "renamescript.h"
+#include "itemviewstyle.h"
 #include <iostream>
 
 // Qt includes
@@ -25,6 +26,11 @@ int main(int argc, char* argv[]) {
 #endif
 
   QApplication a(argc, argv);
+#ifdef Q_OS_WIN
+  // 表やリストの「中身に合わせる」列で、文字が省略されないようにする
+  // （QProxyStyle は、引数なしで作ると今のアプリのスタイルを包む）
+  a.setStyle(new ItemViewTextFitStyle());
+#endif
 #ifdef Q_OS_MACOS
   a.styleHints()->setColorScheme(Qt::ColorScheme::Light);
 #endif
