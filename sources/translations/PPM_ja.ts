@@ -3152,6 +3152,24 @@ Right-click a role to edit or delete it.</source>
 <context>
     <name>StepExecutor</name>
     <message>
+        <source>The source and destination are the same file: %1
+</source>
+        <translation>コピー元とコピー先が同じファイルです：%1
+</translation>
+    </message>
+    <message>
+        <source>The source file or folder is missing: %1
+</source>
+        <translation>コピー元のファイルまたはフォルダが見つかりません：%1
+</translation>
+    </message>
+    <message>
+        <source>Could not verify the file: %1
+</source>
+        <translation>ファイルを確認できませんでした：%1
+</translation>
+    </message>
+    <message>
         <location filename="../actionconfirmationdialog.cpp" line="200"/>
         <location filename="../actionconfirmationdialog.cpp" line="286"/>
         <location filename="../actionconfirmationdialog.cpp" line="334"/>
@@ -3631,12 +3649,6 @@ The undo operation cannot restore them.</source>
 </context>
 <context>
     <name>StepExecutor_CopyFolderContents</name>
-    <message>
-        <source>The source and destination are the same file: %1
-</source>
-        <translation>コピー元とコピー先が同じファイルです：%1
-</translation>
-    </message>
     <message>
         <location filename="../actionconfirmationdialog.cpp" line="1373"/>
         <source>Source: %1</source>

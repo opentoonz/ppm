@@ -39,6 +39,7 @@ protected:
                    const QString& stockSceneNumbers = QString()) const;
   // 実際のパスを含みうる文字列（エラーメッセージ等）から、難読化されたパスを、マクロの文字列に戻して隠す
   QString hide(const QString& text) const;
+  struct CopyBatch;
   static bool unresolvedSharedPath(const QString& path, QString& log);
 
 public:
@@ -63,12 +64,6 @@ public:
     QVariant toVariant() const;
     static FolderCopyResult fromVariant(const QVariant& v);
   };
-  // fromPathをtoPathへ内容ごとコピーする。toPath以下に同名ファイルがある場合は、確認ダイアログで
-  // 上書きの可否を尋ねる（overwriteAllがtrueなら尋ねずに上書きする。「全て上書き」が選ばれるとtrueになる）。
-  // 失敗した場合は、原因をlogに追記してfalseを返す
-  bool copyFolderRecursively(const QString& fromPath, const QString& toPath,
-                             bool& overwriteAll, QString& log,
-                             FolderCopyResult& result);
   // fromPathを全てのコピー先へ内容ごとコピーし、Undo用の記録をcheckSumへ格納する
   bool copyFolderToAll(const QString& fromPath, const QStringList& toPaths,
                        QString& log, QVariant& checkSum);

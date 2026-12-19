@@ -245,43 +245,157 @@ StepExecutor::FolderCopyResult StepExecutor::FolderCopyResult::fromVariant(
   return result;
 }
 
-bool StepExecutor::copyFolderRecursively(const QString& fromPath,
-                                         const QString& toPath,
-                                         bool& overwriteAll, QString& log,
-                                         FolderCopyResult& result) {
-  const QString from = QDir::cleanPath(QDir(fromPath).absolutePath());
-  const QString to   = QDir::cleanPath(QDir(toPath).absolutePath());
+// A step may have several sources and several destinations. Check the whole
+// batch, including aliases of *other* sources, before changing any file.
+struct StepExecutor::CopyBatch {
+  const StepExecutor& step;
+  struct Copy {
+    QString source, destination, display;
+  };
+  QList<Copy> copies;
+  QStringList sourceDirs, createDirs;
+  QSet<QString> parents, sources, overwrites;
+  QSet<SharedFiles::FileId> sourceIds;
 
-  // コピー先がコピー元自身、またはその内側にあると、コピーしたファイルまで再びコピー対象になってしまう
-  if (unresolvedSharedPath(toPath, log) || unresolvedSharedPath(fromPath, log))
-    return false;
-  bool inside = false;
-  if (UserSettings::instance()->mixedEnvironment()) {
-    inside = SharedFiles::insideSource(from, to);
-  } else {
-#ifdef Q_OS_WIN
-    const auto cs = Qt::CaseInsensitive;
-#else
-    const auto cs = Qt::CaseSensitive;
-#endif
-    inside = to.compare(from, cs) == 0 || to.startsWith(from + "/", cs);
-  }
-  if (inside) {
-    log.append(
-        tr("(The destination is the source folder itself or is inside it) "));
-    return false;
-  }
-  if (QFileInfo::exists(to) && !QFileInfo(to).isDir()) {
-    log.append(
-        tr("(A file with the same name as the destination folder already "
-           "exists) "));
+  explicit CopyBatch(const StepExecutor& step) : step(step) {}
+
+  bool missing(const QString& path, QString& log) const {
+    log += StepExecutor::tr("The source file or folder is missing: %1\n")
+               .arg(step.hide(path));
     return false;
   }
 
-  // コピーを始める前に、コピー元の全エントリを列挙しておく（隠しファイルも含める）
+  bool safeTarget(const QString& path, QString& log,
+                  const QString& currentSource = {}) const {
+    const auto id = SharedFiles::fileId(path);
+    if (!id || !QFileInfo(path).isFile()) {
+      log += StepExecutor::tr("Could not verify the file: %1\n")
+                 .arg(step.hide(path));
+      return false;
+    }
+    if (!sourceIds.contains(*id)) {
+      if (currentSource.isEmpty()) return true;
+      // A file or a link may have been replaced since the batch check.
+      const auto sourceId = SharedFiles::fileId(currentSource);
+      if (!sourceId) return missing(currentSource, log);
+      if (*sourceId != *id) return true;
+    }
+    log +=
+        StepExecutor::tr("The source and destination are the same file: %1\n")
+            .arg(step.hide(path));
+    return false;
+  }
+
+  bool validate(QString& log) {
+    sourceIds.clear();
+    for (const auto& dir : sourceDirs)
+      if (!QFileInfo(dir).isDir()) return missing(dir, log);
+    for (const auto& source : sources) {
+      if (unresolvedSharedPath(source, log)) return false;
+      if (!QFileInfo(source).isFile()) return missing(source, log);
+      if (overwrites.isEmpty()) continue;
+      const auto id = SharedFiles::fileId(source);
+      if (!id) {
+        log += StepExecutor::tr("Could not verify the file: %1\n")
+                   .arg(step.hide(source));
+        return false;
+      }
+      sourceIds.insert(*id);
+    }
+    for (const auto& path : overwrites)
+      if (!safeTarget(path, log)) return false;
+    return true;
+  }
+
+  bool removeExisting(const QString& source, const QString& dest,
+                      QString& log) const {
+    if (!safeTarget(dest, log, source)) return false;
+    if (QFile::remove(dest)) return true;
+    log += StepExecutor::tr("(Failed to remove the existing file %1) ")
+               .arg(step.hide(dest));
+    return false;
+  }
+
+  // Collect all answers first. A source may disappear while any of the
+  // questions is open, so validate again after the last answer.
+  bool run(QString& log) {
+    for (const auto& copy : copies) {
+      if (unresolvedSharedPath(copy.destination, log) ||
+          copy.destination.isEmpty())
+        return false;
+      sources.insert(copy.source);
+      if (QFileInfo::exists(copy.destination))
+        overwrites.insert(copy.destination);
+      if (sourceDirs.isEmpty())
+        parents.insert(QFileInfo(copy.destination).absolutePath());
+    }
+    if (!validate(log)) return false;
+    auto answer  = step.m_isUndo ? QMessageBox::Yes : QMessageBox::Cancel;
+    auto buttons = QMessageBox::Yes | QMessageBox::Cancel;
+    if (!step.m_isUndo) buttons |= QMessageBox::YesToAll;
+    for (const auto& copy : copies) {
+      if (!overwrites.contains(copy.destination)) continue;
+      answer = QMessageBox::question(
+          nullptr, StepExecutor::tr("Question"),
+          StepExecutor::tr(
+              "The file %1 already exists.\nDo you want to overwrite it?")
+              .arg(copy.display),
+          buttons, answer);
+      if (answer == QMessageBox::Cancel) {
+        log += StepExecutor::tr("(Canceled) ");
+        return false;
+      }
+      if (answer == QMessageBox::YesToAll) break;
+    }
+    for (const auto& parent : parents) {
+      if (QFileInfo::exists(parent)) continue;
+      if (QMessageBox::question(
+              nullptr, StepExecutor::tr("Question"),
+              StepExecutor::tr(
+                  "The folder %1 does not exist.\nDo you want to create it?")
+                  .arg(step.hide(parent)),
+              QMessageBox::Yes | QMessageBox::Cancel,
+              QMessageBox::Yes) != QMessageBox::Yes) {
+        log += StepExecutor::tr("Canceled to create folder %1.\n")
+                   .arg(step.hide(parent));
+        return false;
+      }
+      createDirs.prepend(parent);
+    }
+    if ((!overwrites.isEmpty() || !createDirs.isEmpty()) && !validate(log))
+      return false;
+    for (const auto& dir : createDirs) {
+      if (!QDir().mkpath(dir)) {
+        log += StepExecutor::tr("Failed to create folder %1.\n")
+                   .arg(step.hide(dir));
+        return false;
+      }
+    }
+    for (const auto& copy : copies) {
+      const QString& dest = copy.destination;
+      if (sourceDirs.isEmpty())
+        log += StepExecutor::tr("To: %1\n").arg(copy.display);
+      if (overwrites.contains(dest) && !removeExisting(copy.source, dest, log))
+        return false;
+      if (!QFile::copy(copy.source, dest)) {
+        log += StepExecutor::tr("(Failed to copy the file %1) ")
+                   .arg(step.hide(copy.source));
+        return false;
+      }
+    }
+    return true;
+  }
+};
+
+bool StepExecutor::copyFolderToAll(const QString& fromPath,
+                                   const QStringList& toPaths, QString& log,
+                                   QVariant& checkSum) {
+  CopyBatch batch(*this);
+  QDir from(fromPath);
+  batch.sourceDirs.append(fromPath);
   QList<QFileInfo> entries;
   QDirIterator it(
-      from,
+      from.absolutePath(),
       QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
       QDirIterator::Subdirectories);
   while (it.hasNext()) {
@@ -292,126 +406,67 @@ bool StepExecutor::copyFolderRecursively(const QString& fromPath,
       return false;
     }
     entries.append(it.fileInfo());
+    if (it.fileInfo().isDir()) batch.sourceDirs.append(it.filePath());
   }
 
-  // コピー先フォルダ（と、存在しない親フォルダ）を作る
-  QStringList missingDirs;
-  for (QString p = to; !QFileInfo::exists(p);) {
-    missingDirs.prepend(p);
-    QString parent = QFileInfo(p).dir().absolutePath();
-    if (QDir::cleanPath(parent) == p) break;
-    p = QDir::cleanPath(parent);
-  }
-  if (missingDirs.size() > 1) {
-    QString parentPath              = QFileInfo(to).dir().absolutePath();
-    QMessageBox::StandardButton ret = QMessageBox::question(
-        nullptr, tr("Question"),
-        tr("The folder %1 does not exist.\nDo you want to create it?")
-            .arg(hide(parentPath)),
-        {QMessageBox::Yes | QMessageBox::Cancel}, QMessageBox::Yes);
-    if (ret == QMessageBox::Cancel) {
-      log.append(tr("(Canceled to create folder %1) ").arg(hide(parentPath)));
-      return false;
-    }
-  }
-  if (!missingDirs.isEmpty()) {
-    if (!QDir().mkpath(to)) {
-      log.append(tr("(Failed to create folder %1) ").arg(hide(to)));
-      return false;
-    }
-    result.createdDirs.append(missingDirs);
-  }
-
-  for (const QFileInfo& fi : entries) {
-    QString rel = QDir::cleanPath(fi.absoluteFilePath()).mid(from.length());
-    if (!rel.startsWith('/')) rel.prepend('/');
-    const QString dest = SharedFiles::actualPath(QDir::cleanPath(to + rel));
-    if (unresolvedSharedPath(dest, log)) return false;
-
-    if (fi.isDir()) {
-      if (!QFileInfo::exists(dest)) {
-        if (!QDir().mkpath(dest)) {
-          log.append(tr("(Failed to create folder %1) ").arg(hide(dest)));
-          return false;
-        }
-        result.createdDirs.append(dest);
-      } else if (!QFileInfo(dest).isDir()) {
-        log.append(
-            tr("(A file with the same name as the folder %1 already exists) ")
-                .arg(hide(dest)));
-        return false;
-      }
-      continue;
-    }
-
-    QFileInfo destInfo(dest);
-    if (destInfo.exists()) {
-      if (destInfo.isDir()) {
-        log.append(
-            tr("(A folder with the same name as the file %1 already exists) ")
-                .arg(hide(dest)));
-        return false;
-      }
-      if (!overwriteAll) {
-        QMessageBox::StandardButton owRet = QMessageBox::question(
-            nullptr, tr("Question"),
-            tr("The file %1 already exists.\nDo you want to overwrite it?")
-                .arg(hide(dest)),
-            {QMessageBox::Yes | QMessageBox::YesToAll | QMessageBox::Cancel},
-            QMessageBox::Cancel);
-        if (owRet == QMessageBox::Cancel) {
-          log.append(tr("(Canceled) "));
-          return false;
-        }
-        if (owRet == QMessageBox::YesToAll) overwriteAll = true;
-      }
-      if (!QFile::remove(dest)) {
-        log.append(
-            tr("(Failed to remove the existing file %1) ").arg(hide(dest)));
-        return false;
-      }
-      result.overwritten = true;
-    } else if (!QFileInfo::exists(destInfo.absolutePath())) {
-      // 通常はフォルダのエントリが先に処理されて作成済みのはずだが、念のため
-      if (!QDir().mkpath(destInfo.absolutePath())) {
-        log.append(tr("(Failed to create folder %1) ")
-                       .arg(hide(destInfo.absolutePath())));
-        return false;
-      }
-      result.createdDirs.append(destInfo.absolutePath());
-    }
-
-    if (!QFile::copy(fi.absoluteFilePath(), dest)) {
-      log.append(
-          tr("(Failed to copy the file %1) ").arg(hide(fi.absoluteFilePath())));
-      return false;
-    }
-    result.copiedFiles.append(dest);
-  }
-  return true;
-}
-
-bool StepExecutor::copyFolderToAll(const QString& fromPath,
-                                   const QStringList& toPaths, QString& log,
-                                   QVariant& checkSum) {
-  bool ok           = true;
-  bool overwriteAll = false;
   QVariantList results;
-  for (const QString& toPath : toPaths) {
-    log.append(tr("To: %1\n").arg(hide(toPath)));
-    log.append(tr("  Copy folder: "));
-    FolderCopyResult result;
-    ok = copyFolderRecursively(fromPath, toPath, overwriteAll, log, result);
-    if (!ok) {
-      log.append(tr("Failed.\n"));
-      break;
+  for (const auto& toPath : toPaths) {
+    if (unresolvedSharedPath(toPath, log) || toPath.isEmpty()) return false;
+    const QString to = QDir(toPath).absolutePath();
+    if (SharedFiles::insideSource(fromPath, to)) {
+      log +=
+          tr("(The destination is the source folder itself or is inside it) ");
+      return false;
     }
-    log.append(
-        tr("Done. (%1 file(s) copied)\n").arg(result.copiedFiles.size()));
+    FolderCopyResult result;
+    if (QFileInfo::exists(to) && !QFileInfo(to).isDir()) {
+      log +=
+          tr("(A file with the same name as the destination folder already "
+             "exists) ");
+      return false;
+    }
+    for (QString p = to; !QFileInfo::exists(p);) {
+      result.createdDirs.prepend(p);
+      const QString parent = QFileInfo(p).absolutePath();
+      if (parent == p) break;
+      p = parent;
+    }
+    batch.parents.insert(QFileInfo(to).absolutePath());
+    if (!result.createdDirs.isEmpty()) batch.createDirs.append(to);
+    for (const auto& entry : entries) {
+      const QString dest = SharedFiles::actualPath(
+          QDir(to).filePath(from.relativeFilePath(entry.absoluteFilePath())));
+      if (unresolvedSharedPath(dest, log)) return false;
+      QFileInfo target(dest);
+      if (entry.isDir()) {
+        if (target.exists() && !target.isDir()) {
+          log +=
+              tr("(A file with the same name as the folder %1 already exists) ")
+                  .arg(hide(dest));
+          return false;
+        }
+        if (!target.exists()) {
+          result.createdDirs.append(dest);
+          batch.createDirs.append(dest);
+        }
+      } else {
+        batch.copies.append({entry.absoluteFilePath(), dest, hide(dest)});
+        result.overwritten |= target.exists();
+        result.copiedFiles.append(dest);
+      }
+    }
     results.append(result.toVariant());
   }
+  if (!batch.run(log)) return false;
+  for (int i = 0; i < toPaths.size(); ++i) {
+    log += tr("To: %1\n").arg(hide(toPaths[i]));
+    log += tr("  Copy folder: ");
+    log +=
+        tr("Done. (%1 file(s) copied)\n")
+            .arg(FolderCopyResult::fromVariant(results[i]).copiedFiles.size());
+  }
   checkSum = results;
-  return ok;
+  return true;
 }
 
 bool StepExecutor::undoFolderCopyAll(const QVariant& checkSum, QString& log) {
@@ -595,151 +650,59 @@ bool StepExecutor_Rename::execute(QString& log, QVariant& checkSum) {
 }
 
 bool StepExecutor_Rename::execute_rename(QString& log, QVariant& checkSum) {
-  bool ok = true;
-  QList<QVariant> checkSumList;
-  for (int j = 0; j < m_orgPaths.size(); j++) {
-    log.append(tr("[RENAME]\nFrom: %1\n").arg(m_orgPaths[j]));
-
-    QMessageBox::StandardButton owRet = QMessageBox::Cancel;
-
-    checkSumList.append(fileChecksum(m_orgPaths[j]));
-    // std::cout << "orgfile = " <<
-    // QString::fromUtf8(fileChecksum(m_orgPath)).toStdString() << std::endl;
-
-    for (int i = 0; i < m_renameToList[j].size(); i++) {
-      // copyToは表示・ログ用（難読化マクロのまま）。ファイル操作には、デコードしたcopyToRealを使う
-      QString copyTo     = m_renameToList[j].at(i);
-      QString copyToReal = realRenameTo(j, copyTo);
-
-      log.append(tr("To: %1\n").arg(copyTo));
-
-      QFileInfo fi(copyToReal);
-      if (fi.dir().entryList(QDir::Files).contains(fi.fileName())) {
-        // if (QFile::exists(copyTo)) { //←本当はシンプルにこちらにしたいが、
-        // 正しくファイルの有無を読み取ってくれないようなので書き換えた
-        log.append(tr("  Remove existing file: "));
-
-        if (owRet != QMessageBox::YesToAll) {
-          owRet = QMessageBox::question(
-              nullptr, tr("Question"),
-              tr("The file %1 already exists.\nDo you want to overwrite it?")
-                  .arg(copyTo),
-              {QMessageBox::Yes | QMessageBox::YesToAll | QMessageBox::Cancel},
-              owRet);
-        }
-        if (owRet == QMessageBox::Cancel) {
-          ok = false;
-          log.append(tr("Canceled.\n"));
-          break;
-        }
-        ok = QFile::remove(copyToReal);
-        if (!ok) {
-          log.append(tr("Failed.\n"));
-          break;
-        } else
-          log.append(tr("Done.\n"));
-      }
-
-      std::cout << "copy from " << m_orgPaths[j].toStdString() << " to "
-                << copyTo.toStdString() << std::endl;
-      log.append(tr("  Copy file: "));
-      ok = createPathAndCopyFile(m_orgPaths[j], copyToReal, log);
-      // std::cout << "copied = " <<
-      // QString::fromUtf8(fileChecksum(copyTo)).toStdString() << std::endl;
-      // progressLabelTexts[i].append((ok) ? tr(" Done.") : tr(" Failed."));
-      if (!ok) {
-        log.append(tr("Failed.\n"));
-        break;
-      } else
-        log.append(tr("Done.\n"));
-    }
-    // remove original file
-    log.append(tr("  Remove original file: "));
-    if (ok) {
-      ok = QFile::remove(m_orgPaths[j]);
-      if (!ok)
-        log.append(tr("Failed.\n"));
-      else
-        log.append(tr("Done.\n"));
-    } else
-      break;
+  CopyBatch batch(*this);
+  QVariantList checksums;
+  for (int j = 0; j < m_orgPaths.size(); ++j) {
+    const QString& source = m_orgPaths[j];
+    log += tr("[RENAME]\nFrom: %1\n").arg(source);
+    if (m_renameToList[j].isEmpty()) return false;
+    for (const auto& target : m_renameToList[j])
+      batch.copies.append({source, realRenameTo(j, target), target});
+    checksums.append(fileChecksum(source));
   }
-  checkSum = checkSumList;
-  return ok;
+  if (!batch.run(log)) return false;
+  for (const auto& source : m_orgPaths) {
+    log += tr("  Remove original file: ");
+    if (!QFile::remove(source)) {
+      log += tr("Failed.\n");
+      return false;
+    }
+    log += tr("Done.\n");
+  }
+  checkSum = checksums;
+  return true;
 }
 
 bool StepExecutor_Rename::execute_undo(QString& log) {
-  QList<QVariant> checkSumList = m_checkSum.toList();
-  bool ok                      = true;
-  int i                        = 0;
-  for (auto orgPath : m_orgPaths) {
-    std::cout << "orgPath = " << orgPath.toStdString() << std::endl;
-    QString revertFromPath;
-    // 復帰元のパスを決める
-    //  revertFromPathは表示・ログ用（難読化マクロのまま）。ファイル操作には、デコードして使う
-    for (auto copyFromPath : m_renameToList[i]) {
-      if (fileChecksum(realRenameTo(i, copyFromPath)) ==
-          checkSumList[i].toByteArray()) {
-        revertFromPath = copyFromPath;
-        break;
-      } else if (revertFromPath.isEmpty())
-        revertFromPath = copyFromPath;
+  CopyBatch batch(*this);
+  const auto checksums = m_checkSum.toList();
+  QStringList removePaths;
+  for (int i = 0; i < m_orgPaths.size(); ++i) {
+    QString source;
+    bool matched = false;
+    for (const auto& name : m_renameToList[i]) {
+      const QString path = realRenameTo(i, name);
+      if (unresolvedSharedPath(path, log)) return false;
+      removePaths.append(path);
+      batch.sources.insert(path);
+      if (matched) continue;
+      matched = fileChecksum(path) == checksums.value(i).toByteArray();
+      if (source.isEmpty() || matched) source = path;
     }
-    if (revertFromPath.isEmpty()) {
-      log.append(tr(
-          "[UNDO_RENAME]\nFailed reverting: The renamed files are missing."));
-      return false;
-    }
-
-    log.append(tr("[UNDO_RENAME]\nFrom: %1\nTo: %2\n")
-                   .arg(revertFromPath)
-                   .arg(orgPath));
-
-    QFileInfo fi(orgPath);
-    if (fi.dir().entryList(QDir::Files).contains(fi.fileName())) {
-      // if (QFile::exists(orgPath)) { //←本当はシンプルにこちらにしたいが、
-      // 正しくファイルの有無を読み取ってくれないようなので書き換えた
-      log.append(tr("  Removing original file: \n"));
-      QMessageBox::StandardButton ret = QMessageBox::question(
-          nullptr, tr("Question"),
-          tr("The file %1 already exists.\nDo you want to overwrite it?")
-              .arg(orgPath),
-          {QMessageBox::Yes | QMessageBox::Cancel}, QMessageBox::Yes);
-      if (ret == QMessageBox::Cancel) {
-        log.append(tr("Canceled.\n"));
-        return false;
-      }
-      if (!QFile::remove(orgPath)) {
-        log.append(tr("Failed.\n"));
-        return false;
-      } else
-        log.append(tr("Done.\n"));
-    }
-
-    log.append(tr("  Copy file: "));
-    if (!createPathAndCopyFile(realRenameTo(i, revertFromPath), orgPath, log)) {
-      log.append(tr("Failed.\n"));
-      return false;
-    } else
-      log.append(tr("Done.\n"));
-
-    // remove original file
-    for (auto removePath : m_renameToList[i]) {
-      log.append(tr("  Remove renamed files: "));
-      if (ok) {
-        ok = QFile::remove(realRenameTo(i, removePath));
-        if (!ok)
-          log.append(tr("Failed.\n"));
-        else
-          log.append(tr("Done.\n"));
-      }
-    }
-    if (!ok) break;
-
-    i++;
+    log += tr("[UNDO_RENAME]\nFrom: %1\nTo: %2\n")
+               .arg(hide(source), m_orgPaths[i]);
+    batch.copies.append({source, m_orgPaths[i], m_orgPaths[i]});
   }
-
-  return ok;
+  if (!batch.run(log)) return false;
+  for (const auto& path : removePaths) {
+    log += tr("  Remove renamed files: ");
+    if (!QFile::remove(path)) {
+      log += tr("Failed.\n");
+      return false;
+    }
+    log += tr("Done.\n");
+  }
+  return true;
 }
 
 QJsonObject StepExecutor_Rename::toJson(const QList<QVariant>& params) {
@@ -848,59 +811,12 @@ bool StepExecutor_Copy::execute_copy(QString& log, QVariant& checkSum) {
     return copyFolderToAll(m_orgPath, realCopyToList, log, checkSum);
   }
 
-  bool ok                           = true;
-  QMessageBox::StandardButton owRet = QMessageBox::Cancel;
-
+  CopyBatch batch(*this);
+  batch.sources.insert(m_orgPath);
+  for (const auto& target : m_copyToList)
+    batch.copies.append({m_orgPath, realPath(target), target});
   checkSum = fileChecksum(m_orgPath);
-  // std::cout << "orgfile = " <<
-  // QString::fromUtf8(fileChecksum(m_orgPath)).toStdString() << std::endl;
-
-  for (int i = 0; i < m_copyToList.size(); i++) {
-    // copyToは表示・ログ用（難読化マクロのまま）。ファイル操作には、デコードしたcopyToRealを使う
-    QString copyTo     = m_copyToList.at(i);
-    QString copyToReal = realPath(copyTo);
-
-    log.append(tr("To: %1\n").arg(copyTo));
-
-    if (QFile::exists(copyToReal)) {
-      log.append(tr("  Remove existing file: "));
-
-      if (owRet != QMessageBox::YesToAll) {
-        owRet = QMessageBox::question(
-            nullptr, tr("Question"),
-            tr("The file %1 already exists.\nDo you want to overwrite it?")
-                .arg(copyTo),
-            {QMessageBox::Yes | QMessageBox::YesToAll | QMessageBox::Cancel},
-            owRet);
-      }
-      if (owRet == QMessageBox::Cancel) {
-        ok = false;
-        log.append(tr("Canceled.\n"));
-        break;
-      }
-      ok = QFile::remove(copyToReal);
-      if (!ok) {
-        log.append(tr("Failed.\n"));
-        break;
-      } else
-        log.append(tr("Done.\n"));
-    }
-
-    std::cout << "copy from " << m_orgPath.toStdString() << " to "
-              << copyTo.toStdString() << std::endl;
-    log.append(tr("  Copy file: "));
-    ok = createPathAndCopyFile(m_orgPath, copyToReal, log);
-    // std::cout << "copied = " <<
-    // QString::fromUtf8(fileChecksum(copyTo)).toStdString() << std::endl;
-    // progressLabelTexts[i].append((ok) ? tr(" Done.") : tr(" Failed."));
-    if (!ok) {
-      log.append(tr("Failed.\n"));
-      break;
-    } else
-      log.append(tr("Done.\n"));
-  }
-
-  return ok;
+  return batch.run(log);
 }
 
 bool StepExecutor_Copy::execute_undo(QString& log) {
@@ -1795,6 +1711,10 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
   QString orgFolderPath = realPath(m_orgFolderPath);
   if (unresolvedSharedPath(orgFolderPath, log)) return false;
 
+  CopyBatch batch(*this);
+  if (!QFileInfo(orgFolderPath).isDir())
+    return batch.missing(orgFolderPath, log);
+  batch.sourceDirs.append(orgFolderPath);
   m_filesToBeCopied.clear();
   m_dirsToBeCopied.clear();
   if (m_options.selection ==
@@ -1822,6 +1742,10 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
   // コピー（移動）の計画を作る
   QList<PlanItem> plan;
   if (!buildPlan(orgFolderPath, plan, log)) return false;
+  for (const auto& item : plan)
+    if (item.isDir)
+      batch.sourceDirs.append(
+          QDir(orgFolderPath).absoluteFilePath(item.fromRel));
 
   // コピー先
   struct Destination {
@@ -1886,12 +1810,15 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
       const Destination& d = destinations[di];
       for (const PlanItem& item : plan) {
         if (isSkipped(item, d) || item.toRel.isEmpty()) continue;
-        const QString dest = SharedFiles::actualPath(d.path + "/" + item.toRel);
+        const QString dest =
+            SharedFiles::actualPath(QDir::cleanPath(d.path + "/" + item.toRel));
         const QString src =
             SharedFiles::actualPath(fromDir.absoluteFilePath(item.fromRel));
         if (unresolvedSharedPath(dest, log) || unresolvedSharedPath(src, log))
           return false;
-        if (!item.isDir && QFileInfo::exists(dest))
+        if (item.isDir) continue;
+        batch.sources.insert(src);
+        if (QFileInfo::exists(dest))
           conflicts.append(
               {di, &item, d.display + "/" + item.toRel, src, dest});
       }
@@ -1899,6 +1826,7 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
 
     Options::ConflictPolicy policy = m_options.conflictPolicy;
     if (!conflicts.isEmpty() && policy == Options::Conflict_Ask) {
+      if (!batch.validate(log)) return false;
       QString fileListStr;
       for (int n = 0; n < 10 && n < conflicts.size(); n++)
         fileListStr += " - " + conflicts[n].display + "\n";
@@ -1946,14 +1874,12 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
         conflictSkipKeys.insert(QString::number(c.destIndex) + "|" +
                                 c.item->toRel);
         conflictSkippedFromRel.insert(c.item->fromRel);
-      } else if (UserSettings::instance()->mixedEnvironment() &&
-                 SharedFiles::sameEntry(c.source, c.destination)) {
-        log += tr("The source and destination are the same file: %1\n")
-                   .arg(c.item->fromRel);
-        return false;
+      } else {
+        batch.overwrites.insert(c.destination);
       }
     }
   }
+  if (!batch.validate(log)) return false;
 
   bool isOverwritten = false;
   QSet<QString>
@@ -2009,16 +1935,23 @@ bool StepExecutor_CopyFolderContents::execute_do(QString& log,
         continue;
       }
 
-      QString fromPath = fromDir.absoluteFilePath(item.fromRel);
+      QString fromPath =
+          SharedFiles::actualPath(fromDir.absoluteFilePath(item.fromRel));
       QString toPath =
           SharedFiles::actualPath(QDir::cleanPath(d.path + "/" + item.toRel));
-      if (unresolvedSharedPath(toPath, log)) return false;
+      if (unresolvedSharedPath(fromPath, log) ||
+          unresolvedSharedPath(toPath, log))
+        return false;
       if (!ensureDir(QFileInfo(toPath).absolutePath())) {
         log.append(tr("  Failed: %1\n").arg(item.toRel));
         return false;
       }
       if (QFileInfo::exists(toPath)) {
-        if (!QFile::remove(toPath)) {
+        // Only a confirmed overwrite or a duplicate produced by this plan
+        // may replace a file. A new file on the share was never approved.
+        if ((!batch.overwrites.contains(toPath) &&
+             !copiedFiles.contains(item.toRel)) ||
+            !batch.removeExisting(fromPath, toPath, log)) {
           log.append(tr("   Remove existing file..."));
           log.append(tr("Failed.\n"));
           return false;
@@ -2373,70 +2306,20 @@ bool StepExecutor_RenameFile::execute_rename(QString& log, QVariant& checkSum) {
     return copyFolderToAll(renameFromReal, realRenameToList, log, checkSum);
   }
 
-  bool ok                           = true;
-  QMessageBox::StandardButton owRet = QMessageBox::Cancel;
-
+  CopyBatch batch(*this);
+  for (const auto& target : m_renameToList)
+    batch.copies.append({renameFromReal, realPath(target), target});
   checkSum = fileChecksum(renameFromReal);
-  // std::cout << "orgfile = " <<
-  // QString::fromUtf8(fileChecksum(m_orgPath)).toStdString() << std::endl;
-
-  for (int i = 0; i < m_renameToList.size(); i++) {
-    QString copyTo     = m_renameToList.at(i);
-    QString copyToReal = realPath(copyTo);
-
-    log.append(tr("To: %1\n").arg(copyTo));
-
-    if (QFile::exists(copyToReal)) {
-      log.append(tr("  Remove existing file: "));
-
-      if (owRet != QMessageBox::YesToAll) {
-        owRet = QMessageBox::question(
-            nullptr, tr("Question"),
-            tr("The file %1 already exists.\nDo you want to overwrite it?")
-                .arg(copyTo),
-            {QMessageBox::Yes | QMessageBox::YesToAll | QMessageBox::Cancel},
-            owRet);
-      }
-      if (owRet == QMessageBox::Cancel) {
-        ok = false;
-        log.append(tr("Canceled.\n"));
-        break;
-      }
-      ok = QFile::remove(copyToReal);
-      if (!ok) {
-        log.append(tr("Failed.\n"));
-        break;
-      } else
-        log.append(tr("Done.\n"));
-    }
-
-    std::cout << "copy from " << m_renameFrom.toStdString() << " to "
-              << copyTo.toStdString() << std::endl;
-    log.append(tr("  Copy file: "));
-
-    ok = createPathAndCopyFile(renameFromReal, copyToReal, log);
-    // std::cout << "copied = " <<
-    // QString::fromUtf8(fileChecksum(copyTo)).toStdString() << std::endl;
-    // progressLabelTexts[i].append((ok) ? tr(" Done.") : tr(" Failed."));
-    if (!ok) {
-      log.append(tr("Failed.\n"));
-      break;
-    } else
-      log.append(tr("Done.\n"));
-  }
+  if (batch.copies.isEmpty() || !batch.run(log)) return false;
   if (m_mode == Rename) {
-    // remove original file
-    log.append(tr("  Remove original file: "));
-    if (ok) {
-      ok = QFile::remove(renameFromReal);
-      if (!ok)
-        log.append(tr("Failed.\n"));
-      else
-        log.append(tr("Done.\n"));
+    log += tr("  Remove original file: ");
+    if (!QFile::remove(renameFromReal)) {
+      log += tr("Failed.\n");
+      return false;
     }
+    log += tr("Done.\n");
   }
-
-  return ok;
+  return true;
 }
 
 bool StepExecutor_RenameFile::execute_undo(QString& log) {
@@ -2464,34 +2347,12 @@ bool StepExecutor_RenameFile::execute_undo(QString& log) {
                    .arg(revertFromPath)
                    .arg(revertTo));
 
-    const QString revertToReal = realPath(revertTo);
-    if (unresolvedSharedPath(revertToReal, log) ||
-        unresolvedSharedPath(realPath(revertFromPath), log))
-      return false;
-    if (QFile::exists(revertToReal)) {
-      log.append(tr("  Removing original file: \n"));
-      QMessageBox::StandardButton ret = QMessageBox::question(
-          nullptr, tr("Question"),
-          tr("The file %1 already exists.\nDo you want to overwrite it?")
-              .arg(revertTo),
-          {QMessageBox::Yes | QMessageBox::Cancel}, QMessageBox::Yes);
-      if (ret == QMessageBox::Cancel) {
-        log.append(tr("Canceled.\n"));
-        return false;
-      }
-      if (!QFile::remove(revertToReal)) {
-        log.append(tr("Failed.\n"));
-        return false;
-      } else
-        log.append(tr("Done.\n"));
-    }
-
-    log.append(tr("  Copy file: "));
-    if (!QFile::copy(realPath(revertFromPath), revertToReal)) {
-      log.append(tr("Failed.\n"));
-      return false;
-    } else
-      log.append(tr("Done.\n"));
+    CopyBatch batch(*this);
+    for (const auto& name : m_renameToList)
+      batch.sources.insert(realPath(name));
+    batch.copies.append(
+        {realPath(revertFromPath), realPath(revertTo), revertTo});
+    if (!batch.run(log)) return false;
   } else {
     log.append(tr("[UNDO_COPY_FILE]\n"));
     // フォルダのコピーだった場合は、コピーで作られたファイル・フォルダだけを削除する

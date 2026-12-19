@@ -16,6 +16,8 @@ For how to add and reorder steps, see [Designing Workflows](../designing/workflo
 
 ## File operations
 
+Before **Rename**, **Copy**, **Rename File**, **Copy File**, or **Copy Folder Contents** changes any files, PPM checks the sources and all planned overwrites for that step. If a source is missing or an overwrite would replace a source file, PPM stops the action for that scene. This applies even when different paths point to the same file. Open **Show Details** in the warning to see which file caused the problem.
+
 ### <img src="../images/icons/ppm64.png" width="24" height="24" alt=""> Rename
 
 Renames the cue file (it can also move it to another folder).
@@ -99,6 +101,7 @@ When several are selected, they are applied in this order: rename rule, take suf
 | **Images** (Convert to JPEG) | Converts image files to JPEG when copying. Cannot be combined with **Move** (because the original images could not be restored). |
 | **If File Exists** | What to do when a file with the same name exists in the destination.<br>**Ask**: Choose overwrite, skip, or cancel when copying.<br>**Overwrite**: Overwrites without confirmation.<br>**Skip**: Keeps the existing file without confirmation.<br>**Overwrite if newer**: Overwrites only if the source file is newer.<br>Files that are not overwritten stay where they are, even with **Move**. |
 
+- If you choose **Skip** or **Skip existing files**, PPM leaves the existing files in place, even if they are the source files themselves. It copies the other files and continues with the next step.
 - **Undo**: Deletes the copied files. With **Move**, the files are returned to their original location.
 
 ### <img src="../images/icons/cue64.svg" width="24" height="24" alt=""> Create Cue File
